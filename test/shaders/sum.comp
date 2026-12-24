@@ -1,0 +1,11 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+// Adds the first `count` numbers of a buffer. The sum goes behind the last number of the buffer.
+layout(local_size_x = 1) in;
+layout(buffer_reference, std430) buffer Numbers { uint n[]; };
+layout(push_constant) uniform Push { Numbers numbers; uint size; uint count; };
+void main() {
+  uint sum = 0;
+  for (uint i = 0; i < min(count, size); i++) sum += numbers.n[i];
+  numbers.n[size] = sum;
+}
