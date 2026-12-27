@@ -20,6 +20,8 @@ defmodule Vole.Card.Desk do
   # The table for all shaders: set 0, sampled images at binding 0, samplers at 1, images to write at 2.
   @images 65_536
   @samplers 1024
+  # The name of the buffers that `Vole.World` makes for itself. It fills them again, and no program has to hear of it.
+  @quiet "what moves in a world"
   @bindings [VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE: @images, VK_DESCRIPTOR_TYPE_SAMPLER: @samplers, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE: @images]
   @formats %{rgba8: {:VK_FORMAT_R8G8B8A8_UNORM, 4}, srgba8: {:VK_FORMAT_R8G8B8A8_SRGB, 4}, bgra8: {:VK_FORMAT_B8G8R8A8_UNORM, 4}, r8: {:VK_FORMAT_R8_UNORM, 1}, rg8: {:VK_FORMAT_R8G8_UNORM, 2},
              r16f: {:VK_FORMAT_R16_SFLOAT, 2}, rg16f: {:VK_FORMAT_R16G16_SFLOAT, 4}, rgba16f: {:VK_FORMAT_R16G16B16A16_SFLOAT, 8}, r32f: {:VK_FORMAT_R32_SFLOAT, 4},
@@ -223,7 +225,13 @@ defmodule Vole.Card.Desk do
   end
   def handle({:write, handle, bytes, place}, from, st) do
     o = object(handle)
-    put(%{o | changed: true})
+    # A buffer of `Vole.World` comes back with its last bytes.
+    if handle.name == @quiet and place == 0 do
+      rest = 8 * (o.size - byte_size(bytes))
+      :ets.insert(Vole, {{:source, o.id}, fn -> bytes <> <<0::size(rest)>> end})
+    else
+      put(%{o | changed: true})
+    end
     {:noreply, upload(st, o, bytes, place, &answer(from, &1, &2), fn _ -> [] end, [{o.id, :write}])}
   end
   def handle({:read, handle}, from, st) do
@@ -245,7 +253,7 @@ defmodule Vole.Card.Desk do
   end
   def handle({:run, passes}, from, st) do
     # The caller checked the list, but an object can be gone since then.
-    list = Passes.check!(passes, :run, &object/1)
+    list = Passes.here!(passes, &object/1)
     fits!(st, :main, list)
     ids = Passes.ids(list)
     # The shaders can take long, so the objects are held until then.
@@ -778,9 +786,9 @@ defmodule Vole.Card.Desk do
 
   # --- the scene ---
 
-  @doc "The passes of a new scene of this window with all options, and what they use."
+  @doc "The passes of a new scene of this window, which the caller checked, and what they use."
   def scene(st, name, passes) do
-    list = Passes.check!(passes, :scene, &object/1)
+    list = Passes.here!(passes, &object/1)
     fits!(st, name, list)
     all = list |> Passes.uses(size(st, name)) |> List.flatten()
     uses = for {id, writes} <- Enum.group_by(all, &elem(&1, 0), &elem(&1, 3)), is_integer(id), into: %{}, do: {id, if(true in writes, do: :write, else: :read)}
@@ -788,7 +796,8 @@ defmodule Vole.Card.Desk do
     {list, uses}
   end
   # What a compute pass changes is gone after a lost card. A target is drawn again.
-  defp changes(list), do: for(%{kind: :compute} = p <- list, h <- p.writes, do: put(%{row(h) | changed: true}))
+  def quiet, do: @quiet
+  defp changes(list), do: for(%{kind: :compute} = p <- list, h <- p.writes, h.name != @quiet, do: put(%{row(h) | changed: true}))
   # What only the card and the sizes of now can say about a list.
   defp fits!(st, name, list) do
     # A minimized window has no size, and a scene that shows later finds its mistake then.

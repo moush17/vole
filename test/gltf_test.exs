@@ -38,7 +38,7 @@ defmodule GltfTest do
   test "a triangle with its places only" do
     m = read!(File3d.triangle())
     white = %{color: {1.0, 1.0, 1.0, 1.0}, metallic: 1.0, roughness: 1.0, emissive: {0.0, 0.0, 0.0}, double_sided: false, textures: %{}, normal_scale: 1.0, occlusion_strength: 1.0, alpha: :opaque, cutoff: 0.5, unlit: false}
-    assert m.parts == [%{box: {{0.0, 0.0, 0.0}, {1.0, 2.0, 0.0}}, moves: nil, first: 9, count: 3, places: 0, normals: nil, colors: nil, uv0: nil, uv1: nil, tangents: nil, material: white, matrix: @here, mirrored: false}]
+    assert m.parts == [%{box: {{0.0, 0.0, 0.0}, {1.0, 2.0, 0.0}}, moves: nil, first: 9, count: 3, places: 0, normals: nil, colors: nil, uv0: nil, uv1: nil, tangents: nil, material: white, matrix: @here, mirrored: false, corners: 3, node: nil, skin: nil, targets: nil}]
     assert m.box == {{0.0, 0.0, 0.0}, {1.0, 2.0, 0.0}}
     assert byte_size(m.bytes) == 48
     assert points(m.bytes, 0, 3) == [{0.0, 0.0, 0.0}, {1.0, 0.0, 0.0}, {0.0, 2.0, 0.0}]

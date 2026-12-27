@@ -43,6 +43,13 @@ defmodule Vole.PassesTest do
     assert bytes == <<1.0::float-little-32, 0::32, 0x1000::little-64, 2.0::float-little-32, 3::little-32, 7::little-32, 5::little-32, 0x2000::little-64, 0x2040::little-64, 8.0::float-little-32, 4.0::float-little-32>>
   end
 
+  defp counted(opts), do: {:render, [{:draw, @vertex, @fragment, opts}]}
+  test "a draw with counts: waits for the shader that wrote its command" do
+    passes = [{:compute, @compute, [groups: {1, 1, 1}, writes: [@data]]}, counted(counts: {@data, 2}, indices: @data)]
+    assert [_, {[@shader], _, to, access}] = barriers(passes)
+    assert :VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT in to and :VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT in access
+  end
+
   test "a scene and run/1 share no target of Vole, because they run at the same time" do
     own = fn place -> [{:render, [draw()], [to: @a, depth: true, samples: 4]}, {:render, [draw()], [to: @a, depth: true]}] |> then(&if(place == :scene, do: &1 ++ [{:render, [draw()]}], else: &1)) |> check(place) |> Passes.own(fn _ -> {8, 8} end) end
     assert length(own.(:scene)) == 3 and own.(:scene) -- own.(:run) == own.(:scene)
@@ -55,7 +62,11 @@ defmodule Vole.PassesTest do
           {"has no option too:. It has to:", [{:render, [], [too: 1]}]}, {"room for 256", [{:render, [draw([<<0::size(257 * 8)>>])]}]}, {"Give the image \"depth\" as depth:", [{:render, [], [to: @depth]}]},
           {"Give the pass depth: true", [{:render, [draw([], depth: :less)]}]}, {"mipmaps: true", [{:mipmaps, @a}]},
           {"clear_depth: is a number from 0.0 to 1.0", [{:render, [draw()], [depth: true, clear_depth: 2]}]}, {"has clear_depth: and no depth:", [{:render, [draw()], [clear_depth: 0]}]},
-          {"first: is the number", [{:render, [draw([], first: -1)]}]}, {"first: and count: are 14 and 3, and the buffer \"data\" has only 16 indices", [{:render, [draw([], first: 14, indices: @data)]}]}] do
+          {"first: is the number", [{:render, [draw([], first: -1)]}]}, {"first: and count: are 14 and 3, and the buffer \"data\" has only 16 indices", [{:render, [draw([], first: 14, indices: @data)]}]},
+          {"with counts: has no count:", [{:render, [draw([], indices: @data, counts: {@data, 0})]}]}, {"with counts: has no instances:", [counted(counts: {@data, 0}, indices: @data, instances: 2)]},
+          {"with counts: has no first:", [counted(counts: {@data, 0}, indices: @data, first: 0)]}, {"with counts: needs indices:", [counted(counts: {@data, 0})]},
+          {"the command 3, counted from 0, and the buffer \"data\" has only 3 commands", [counted(counts: {@data, 3}, indices: @data)]},
+          {"counts: is {buffer, n}", [counted(counts: @data, indices: @data)]}, {"counts: is {buffer, n}", [counted(counts: {@data, -1}, indices: @data)]}] do
       assert_raise ArgumentError, ~r/#{Regex.escape(text)}/, fn -> check(passes) end
     end
     assert_raise ArgumentError, ~r/run\/1 has no :screen/, fn -> check([{:render, [draw()]}], :run) end
@@ -83,6 +94,7 @@ defmodule Vole.PassesTest do
     use Vole.Shader
     defgpustruct One, image: texture2d, weight: f32
     defgpustruct Push, count: u32, data: address(f32), size: vec2, list: array(One, 2), smooth: sampler, half: f16, time: address(u32)
+    defgpustruct Outer, weight: f32, one: One, data: address(f32), size: vec2, more: One, count: u32
     defshader :vertex, corner(p :: push(Push)), do: vec4(p.size, p.data[0], 1.0)
     defshader :fragment, paint(p :: push(Push)), do: vec4(p.list[1].weight)
   end
@@ -106,6 +118,30 @@ defmodule Vole.PassesTest do
     ], do: assert_raise(ArgumentError, text, fn -> check([pass.(wrong)]) end)
     assert_raise ArgumentError, ~r/reads it. Draw into a second image/, fn -> check([{:render, [{:draw, Structs.corner(), Structs.paint(), count: 3, push: push}], to: @a}, {:render, []}]) end
     assert_raise ArgumentError, ~r/a shader is one of defshader/, fn -> check([{:compute, Structs, groups: {1, 1, 1}, writes: [@data]}]) end
+  end
+
+  test "a struct with handles in its structs, and what the draws of a pass share" do
+    outer = %Structs.Outer{weight: 1, one: %Structs.One{image: @a, weight: 2}, data: @data, size: :size, more: %Structs.One{image: 5, weight: 3}, count: 4}
+    draw = &{:draw, @vertex, @fragment, [count: 3, push: &1] ++ &2}
+    [%{draws: [d]}] = checked = check([{:render, [draw.(outer, [])]}])
+    numbers = %{outer | one: %{outer.one | image: 7}, data: 0x1000, size: {8, 6}}
+    assert Passes.bytes(d.push, %{time: 0, size: {8, 6}, objects: &row/1}) == Vole.Shader.pack(numbers)
+    assert Enum.sort(Passes.ids(checked)) == [1, 3]
+    assert_raise ArgumentError, ~r/image: of .*One\{\} is a texture/, fn -> check([{:render, [draw.(%{outer | one: %{outer.one | image: @data}}, [])]}]) end
+    # An object that went after the check, and the list from the table.
+    assert Passes.here!(checked, &row/1) == checked
+    assert_raise RuntimeError, "gone", fn -> Passes.here!(checked, fn h -> if(h == @a, do: raise("gone"), else: row(h)) end) end
+    assert checked |> Passes.small() |> Passes.large() == checked
+    # The same shaders with fewer bytes are looked at again.
+    two = fn push -> {:draw, Structs.corner(), Structs.paint(), count: 3, push: push} end
+    assert_raise ArgumentError, ~r/push: has only 8 bytes/, fn -> check([{:render, [two.([<<0::1024>>]), two.([<<0::64>>])]}]) end
+    # A pipeline and a buffer of indices are taken again only when they change, and each pass begins with none.
+    list = check([{:render, [draw.([], indices: @data), draw.([], []), draw.([], indices: @data), draw.([], indices: @data, cull: :back), draw.([], indices: %{@data | id: 5}), draw.([], indices: @data)]}, {:render, [draw.([], indices: @data)]}])
+    pipes = Map.new(Enum.with_index(Passes.pipelines(list)))
+    calls = Passes.calls(list, %{list: 1, layout: 2, set: 3, view: 4, pipes: pipes, own: %{}, objects: &%{vk: &1.id, at: 0}, size: fn :screen -> {8, 6} end, time: 0})
+    assert for({name, args} <- calls, name in [:vkCmdBindPipeline, :vkCmdBindIndexBuffer, :vkCmdDraw, :vkCmdDrawIndexed], do: {name, if(name == :vkCmdBindPipeline, do: List.last(args), else: Enum.at(args, 1))}) ==
+      [vkCmdBindPipeline: 0, vkCmdBindIndexBuffer: 3, vkCmdDrawIndexed: 3, vkCmdDraw: 3, vkCmdDrawIndexed: 3, vkCmdBindPipeline: 1, vkCmdDrawIndexed: 3, vkCmdBindPipeline: 0, vkCmdBindIndexBuffer: 5, vkCmdDrawIndexed: 3,
+       vkCmdBindIndexBuffer: 3, vkCmdDrawIndexed: 3, vkCmdBindPipeline: 0, vkCmdBindIndexBuffer: 3, vkCmdDrawIndexed: 3]
   end
 
   test "the calls: a part of the target, and times for the first passes only" do

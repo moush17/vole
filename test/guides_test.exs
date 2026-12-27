@@ -202,6 +202,11 @@ defmodule Vole.GuidesTest do
       send_all(pid, [{:wheel, :up_down, 6.0}])
       shows("viewer-1.png", {260, 270}, "00ff00")
     end)
+    # The line for many stands in the text. The nearest one is in the middle, and others are where one alone shows the color behind.
+    [_, many] = Regex.run(~r/`(\{:many, model, for.*?\})`/, File.read!(Path.join(@guides, "world.md")))
+    person({"many.exs", String.replace(elem(viewer, 1), "{:model, model}", many)}, fn _ ->
+      shows("many-0.png", {480, 270}, "00ff00", &(near?(at(&1, 100, 150), "00ff00") and near?(at(&1, 480, 20), "202428")))
+    end)
     person(circle, fn _ ->
       # Nothing is in the middle of the circle, and the text is on top.
       green = fn {_, _, pixels} -> for(<<0, 255, 0, _ <- pixels>>, do: 1) |> length() end

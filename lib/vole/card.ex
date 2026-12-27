@@ -106,7 +106,7 @@ defmodule Vole.Card do
   | a buffer | `address(Box)`, or `address(vec4)` and so on for plain values |
   | an image | `texture2d` to read, `image2d(rgba8)` to write |
   | a sampler | `sampler` |
-  | `:size`, the width and height of the target in pixels | `vec2` |
+  | `:size`, the width and height of the target in pixels. In a compute pass of a scene, those of the screen (`run/1` has none) | `vec2` |
   | `:time`, a place with the time in microseconds | `address(u32)`, read with `p.time[0]`. It starts again at 0 after 71 minutes |
   | `:live`, the place of the values of `live:` | `address(Live)` |
   | `1.0`, `1` | `f32`, `u32` or `i32` |
@@ -290,6 +290,7 @@ defmodule Vole.Card do
   | `first: 0` | the first index, or without `indices:` the first `vertex_index()`. So many draws can share one buffer |
   | `instances: 1` | how many times the corners are drawn |
   | `indices: nil` | a buffer of whole numbers of 32 bits. `vertex_index()` takes the numbers from it, and `count:` says how many |
+  | `counts: nil` | `{buffer, n}` in place of `count:`, `first:` and `instances:`: the draw plays the command `n` of the buffer, so a compute shader can write it. A command has 5 whole numbers of 32 bits: the count of indices, the instances, the first index, a number to add to each index, and 0. It needs `indices:`. A wrong number from your shader can end the program |
   | `push: []` | the values for both shaders |
   | `blend: :none` | `:alpha` mixes with the color below, `:add` adds to it, and `:screen` adds light but never gets over 1. The color must have its alpha in it: red at one half is `{0.5, 0.0, 0.0, 0.5}` |
   | `cull: :none` | `:back` leaves out the triangles whose corners go clockwise on the screen |
@@ -458,7 +459,7 @@ defmodule Vole.Card do
   @doc "The bytes of a buffer, or `{w, h, bytes}` of an image."
   def read(object), do: (Desk.object(object); ask({:read, object}))
   @doc "Plays a list of passes one time, and waits until the card is done."
-  def run(passes), do: (Passes.check!(passes, :run, &Desk.object/1); ask({:run, passes}))
+  def run(passes), do: ask({:run, Passes.check!(passes, :run, &Desk.object/1)})
   @doc "Gives the object back. The memory goes when no frame uses it."
   def free(object), do: (Desk.object(object); ask({:free, object}))
   @doc "A map with the bytes in `used` and `reserved`, and the numbers of `blocks` of memory, `buffers`, `images` (also one for each emoji of a size that a text has in color), `pipelines` (shaders that are ready to draw) and `waiting` jobs."

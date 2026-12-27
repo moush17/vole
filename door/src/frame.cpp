@@ -128,8 +128,6 @@ struct Copy {
 /// What the thread knows about a swapchain across orders.
 struct Chain {
     uint64_t swapchain;
-    /// The first frame on this swapchain.
-    uint64_t first;
     uint64_t spare;
     /// The semaphore that the last use of each image waited for. It is free again when the fence of the image is open.
     std::vector<uint64_t> used;
@@ -317,7 +315,8 @@ Shown show(Shared& shared, const Order& o, Chain& c, Copy& copy, Blank& blank, u
     c.sent[index] = true;
 
     const uint64_t id = next;
-    const bool ask = h.stages != 0 && id - c.first < h.log_len;
+    // The log is as old as the swapchain, and `stop` does not clear it. So an empty row means that the queue for times has a place.
+    const bool ask = h.stages != 0 && h.log && h.log[(id - 1) % h.log_len * ROW] == 0;
     const VkPresentTimingInfoEXT timing{.sType = 1000208004, .timeDomainId = h.domain, .presentStageQueries = static_cast<uint32_t>(h.stages)};
     const VkPresentTimingsInfoEXT timings{.sType = 1000208003, .swapchainCount = 1, .pTimingInfos = address(&timing)};
     const VkPresentId2KHR ids{.sType = 1000479001, .pNext = ask ? address(&timings) : 0, .swapchainCount = 1, .pPresentIds = address(&id)};
@@ -429,7 +428,7 @@ void run(uint64_t window, Shared& shared) {
             asleep = false;
             if (std::exchange(slow, false)) say(o, "slow", 0);
             const size_t n = o.images.size();
-            Chain chain{o.h.swapchain, next, o.semaphores.back(), {o.semaphores.begin(), o.semaphores.end() - 1}, std::vector<uint64_t>(n), std::vector<bool>(n)};
+            Chain chain{o.h.swapchain, o.semaphores.back(), {o.semaphores.begin(), o.semaphores.end() - 1}, std::vector<uint64_t>(n), std::vector<bool>(n)};
             if (showing) {
                 wait_for_all(shared, showing->order, showing->chain, next);
                 say(showing->order, "released", 0);

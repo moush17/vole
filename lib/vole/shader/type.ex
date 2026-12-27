@@ -181,6 +181,21 @@ defmodule Vole.Shader.Type do
   end
   defp up(n, to), do: div(n + to - 1, to) * to
 
+  @doc "The fields that can hold a handle of `Vole.Card`, also inside, as `{name, type, place}`. It is nil when one of them is in an array, or when the struct has no layout."
+  def slots(fields) do
+    found = for {_, t, _} <- fields, do: slot(t)
+    if nil not in found, do: for({{name, t, _}, at, true} <- Enum.zip([fields, elem(offsets(fields), 0), found]), do: {name, t, at})
+  end
+  defp slot(t) do
+    case t do
+      {k, _, _} when k in [:address, :texture, :image] -> true
+      t when t in [:sampler, {:vec, :f32, 2}] -> true
+      {:struct, m} -> with([_ | _] <- m.__shader__(:slots), do: true, else: ([] -> false; nil -> nil))
+      {:array, t, _} -> if(slot(t) == false, do: false)
+      t -> if(not has?(t, &(&1 == :bool)), do: false)
+    end
+  end
+
   @doc "The bytes of a value."
   def pack(t, v) do
     case {t, v} do

@@ -138,6 +138,8 @@ defmodule Vole.WrongTest do
     [png, png2] = for n <- ["wrong.png", "wrong2.png"], do: TestSetup.out(n)
     Vole.Png.write(png2, 2, <<0::128>>)
     model = Vole.Test.Gltf.write(Vole.Test.Gltf.triangle(), "wrong.glb")
+    plays = Vole.Test.Gltf.new([Vole.Test.Gltf.points([{0, 0, 0}, {1, 0, 0}, {0, 1, 0}]), {5126, "SCALAR", for(t <- 0..2, into: <<>>, do: <<t::float-little-32>>)}], %{meshes: [%{primitives: [%{attributes: %{POSITION: 0}}]}],
+      animations: [%{name: "Run", samplers: [%{input: 1, output: 0}], channels: [%{sampler: 0, target: %{node: 0, path: "translation"}}]}]}) |> Vole.Test.Gltf.write("wrong-plays.glb")
     jpg = Elixir.Path.expand("images/444.jpg", __DIR__)
     webp = Elixir.Path.expand("images/lossless.webp", __DIR__)
     {:ok, pad} = Vole.Pad.start_link(self())
@@ -247,6 +249,11 @@ defmodule Vole.WrongTest do
       {Vole.World, :show, [[], [camera: Vole.Orbit.around(Vole.Model.load!(model)), window: :main, samples: 1, back: "2b2118", tone: :none]]},
       {Vole.World, :show, [[{:model, Vole.Model.load!(model)}, {:sun, {1, -1, 0}}], []]},
       {Vole.World, :show, [[{:model, Vole.Model.load!(model), at: {1, 1, 1}, turn: {{0, 1, 0}, 0.5}, scale: 2, matrix: {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 3, 3, 3, 1}}], []]},
+      {Vole.World, :show, [[{:model, Vole.Model.load!(model)}, {:sun, {1, -1, 0}, light: 1.0, color: "ffffff", shadow: [to: 50, size: 256]}], [camera: %Vole.Orbit{}]]},
+      {Vole.World, :show, [[{:model, Vole.Model.load!(plays), play: [{"Run", 0.5, start: 5, speed: 2}, {"Run", 0.5, at: 1}]}], []]},
+      {Vole.World, :show, [[{:many, Vole.Model.load!(plays), [{0, 1, 2}, {0, 1, 2, 0.5, 2}], at: {1, 1, 1}, turn: 0.5, scale: 2, play: "Run"}], []]},
+      {Vole.World, :show, [[{:many, Vole.Model.load!(model), Card.buffer(48)}], [camera: %Vole.Orbit{}]]},
+      {Vole.World, :passes, [[{:many, Vole.Model.load!(model), [{0, 1, 2}]}, {:many, Vole.Model.load!(model), Card.buffer(48), scale: 2}], [camera: %Vole.Orbit{}]]},
       {Vole.World, :passes, [[{:model, Vole.Model.load!(model), turn: 0.5}, {:sun, {1, -1, 0}, light: 1.0, color: "ffffff"}], [camera: %Vole.Orbit{}, samples: 4, back: "2b2118", tone: :neutral]]},
       {Vole.Field, :new, [[text: "ab", id: :page, max: 9, lines: false, focus: false, font: @font, size: 16, direction: :auto, wrap: true, kind: :text, read_only: false, tab: :insert, pad: 6, scale: 1.0, spans: nil]]},
       {Vole.Field, :text, [field]},

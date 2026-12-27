@@ -365,6 +365,7 @@ defmodule Vole.Shader do
       @doc false
       def __shader__(:kind), do: :struct
       def __shader__(:fields), do: unquote(Macro.escape(fields))
+      def __shader__(:slots), do: unquote(Macro.escape(Type.slots(fields)))
       def __shader__(:source), do: unquote(Macro.escape(Reload.source(env.file, used)))
       @doc false
       def __shader__(:pack, unquote(value)), do: unquote(Type.pack_code(fields, value))
@@ -512,4 +513,5 @@ defmodule Vole.Shader.Hit do
   def __shader__(:kind), do: :struct
   def __shader__(:source), do: %{md5: nil, uses: [], version: ""}
   def __shader__(:fields), do: unquote(Macro.escape(for {name, t} <- @fields, do: {name, t, []}))
+  def __shader__(:slots), do: nil
 end

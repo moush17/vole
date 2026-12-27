@@ -14,7 +14,7 @@ defmodule Vole.BuiltTest do
     Mix.shell(Mix.Shell.Process)
     on_exit(fn -> System.put_env(old); Mix.shell(Mix.Shell.IO); File.rm_rf!(tmp) end)
     File.mkdir_p!(tmp)
-    name = "vole-0.3.0-#{Built.system()}.so"
+    name = "vole-0.4.0-#{Built.system()}.so"
     %{tmp: tmp, door: tmp <> "/priv/door.so", name: name, sum: Built.sum(@bytes)}
   end
 
@@ -99,7 +99,7 @@ defmodule Vole.BuiltTest do
     System.put_env("VOLE_BUILD_DOOR", "0")
     File.write!(tmp <> "/src/door.cpp", "int a;\nint c;\n")
     assert Built.find(tmp) == :changed
-    write.("vole-0.3.0-s390x-linux-gnu.so")
+    write.("vole-0.4.0-s390x-linux-gnu.so")
     assert Built.find(tmp) == {Built.system(), :no_door}
   end
 
@@ -108,15 +108,15 @@ defmodule Vole.BuiltTest do
     File.write!(tmp <> "/src/door.cpp", "int a;\n")
     write = fn version, systems -> File.write!(tmp <> "/doors.txt", ["#{Built.source(tmp)}  door/src\n" | for(s <- systems, do: "#{c.sum}  vole-#{version}-#{s}\n")]) end
     all = ~w(aarch64-linux-gnu.so x86_64-linux-gnu.so x86_64-windows.dll)
-    assert_raise Mix.Error, ~r/doors.exs/, fn -> Built.whole!("0.3.0", tmp) end
-    write.("0.3.0", all)
-    assert Built.whole!("0.3.0", tmp) == nil
+    assert_raise Mix.Error, ~r/doors.exs/, fn -> Built.whole!("0.4.0", tmp) end
+    write.("0.4.0", all)
+    assert Built.whole!("0.4.0", tmp) == nil
     assert_raise Mix.Error, fn -> Built.whole!("9.9.9", tmp) end
-    write.("0.3.0", tl(all))
-    assert_raise Mix.Error, fn -> Built.whole!("0.3.0", tmp) end
-    write.("0.3.0", all)
+    write.("0.4.0", tl(all))
+    assert_raise Mix.Error, fn -> Built.whole!("0.4.0", tmp) end
+    write.("0.4.0", all)
     File.write!(tmp <> "/src/door.cpp", "int b;\n")
-    assert_raise Mix.Error, fn -> Built.whole!("0.3.0", tmp) end
+    assert_raise Mix.Error, fn -> Built.whole!("0.4.0", tmp) end
   end
 
   test "the password of an address does not stand in an error", c do

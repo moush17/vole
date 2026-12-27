@@ -273,7 +273,7 @@ defmodule Vole do
       Door.poke(at + 56, bytes)
       {keep, at, size}
     end
-    ask({:scene, opts[:window], passes, input})
+    ask({:scene, opts[:window], checked, input})
   end
   def scene(fun, opts) do
     opts = Vole.Options.check!(opts, [:input, :on, window: :main])
@@ -1146,7 +1146,7 @@ defmodule Vole do
           back(st, name, pid, came, layer, drawing)
         end)
         # A list of passes is data, so it comes back too.
-        st = for({{:scene, name}, scene} when is_map_key(st.windows, name) <- rows, do: {name, scene}) |> Enum.reduce(st, fn {name, scene}, st -> watch(scene.pid); put_in(st.windows[name].scene, scene) end)
+        st = for({{:scene, name}, scene} when is_map_key(st.windows, name) <- rows, do: {name, scene}) |> Enum.reduce(st, fn {name, scene}, st -> watch(scene.pid); put_in(st.windows[name].scene, %{scene | fun: Passes.large(scene.fun)}) end)
         # `terminate` does not run after an error here, so the card and the windows go now.
         st = new_card(st, if(opts[:window], do: [&opened(&1, :main), &colored/1], else: []), fn st ->
           dead(st.windows.main)
@@ -2145,7 +2145,7 @@ defmodule Vole do
   # The scene of a window, and in the table when it is a list, for `Vole.Card.live/2` and for the next graphics process.
   defp put_scene(st, name, new) do
     old = st.windows[name].scene
-    if new && is_list(new.fun), do: :ets.insert(Vole, {{:scene, name}, new}), else: :ets.delete(Vole, {:scene, name})
+    if new && is_list(new.fun), do: :ets.insert(Vole, {{:scene, name}, %{new | fun: Passes.small(new.fun)}}), else: :ets.delete(Vole, {:scene, name})
     ids = fn s -> Map.keys((s && s[:uses]) || %{}) end
     put_in(st.windows[name].scene, new) |> Desk.hold(ids.(new)) |> Desk.release(ids.(old))
   end

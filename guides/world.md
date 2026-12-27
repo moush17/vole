@@ -29,8 +29,9 @@ loop.(loop, Orbit.around(model))
 Drag with the left button to turn the model, and use the wheel to go nearer.
 
 - A world is a list, and you show the whole list again when something changes.
+- A file can have clips, such as a run or a jump: `model.clips` has their names, and `{:model, model, play: "Run"}` plays the clip `"Run"` again and again.
 - A place is `{x, y, z}` in meters: x goes to the right, y up, and z to you.
-- The sun shines along its three numbers, here to the left, down and away from you.
+- The sun shines along its three numbers, here to the left, down and away from you. It throws shadows, and `{:sun, {-1, -2, -1}, shadow: false}` has none.
 - The camera is the place that you look from. `Vole.Orbit` moves it with the mouse.
 
 ## Many things that move
@@ -68,13 +69,12 @@ loop.(loop, %{camera | distance: 3 * wide})
 
 `Vole.beat/0` asks for one message when the screen is ready for the next picture. Its time is in microseconds. `camera.distance` is how far the camera is from the model, so the circle fits a model of any size.
 
+## Thousands of one model
+
+A forest or a crowd needs one thing in the list, `{:many, model, places}`, and the card draws only the places in view. In `viewer.exs`, put `{:many, model, for(x <- -20..19, z <- 0..24, do: {4 * x, 0, -4 * z})}` in place of `{:model, model}`, and 1,000 models stand there, four meters apart. A model with few corners can stand at many more places. A place can also have an angle and a scale: `{x, y, z, turn, scale}`. A list that did not change costs nothing in the next call, so keep it in a variable when the camera moves.
+
 ## What is there, and what is not
 
-The colors and images of the file, metal, glow, glass and parts with holes are there. These are not there yet:
-
-- shadows
-- the movement that a file can have
-- light from a picture of a room or a sky
-- a quick way for thousands of the same thing
+The colors and images of the file, metal, glow, glass, parts with holes, movement and the shadows of the sun are there. Light from a picture of a room or a sky is not there yet.
 
 The docs of `Vole.World` have all options, and [Limits](limits.md) has the rest.

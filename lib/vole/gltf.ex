@@ -1,6 +1,6 @@
 defmodule Vole.Gltf do
   @moduledoc false
-  # Reads the triangles and the images of a glTF 2.0 file, `.glb` or `.gltf`, for `Vole.Model`.
+  # Reads the triangles, the images and the movement of a glTF 2.0 file, `.glb` or `.gltf`, for `Vole.Model`.
   #
   # A file can come from a stranger. So the first half checks all of the JSON that the scene uses, and counts the bytes, before it reads one corner. It gives a list of blocks,
   # each one with a function that reads it. The second half plays these functions and puts the blocks one after the other. No name from the file becomes an atom.
@@ -12,20 +12,26 @@ defmodule Vole.Gltf do
   @words {4 * 1024 * 1024, 128 * 1024 * 1024}
   @most 0xFFFFFFFFFFFF
   @types %{5120 => 1, 5121 => 1, 5122 => 2, 5123 => 2, 5125 => 4, 5126 => 4}
-  @kinds %{"SCALAR" => 1, "VEC2" => 2, "VEC3" => 3, "VEC4" => 4}
+  @kinds %{"SCALAR" => 1, "VEC2" => 2, "VEC3" => 3, "VEC4" => 4, "MAT4" => 16}
   @extensions ~w(KHR_materials_unlit KHR_materials_emissive_strength KHR_texture_transform KHR_mesh_quantization EXT_texture_webp)
   # In this order the numbers of `moves` stand in the buffer, and `Vole.World.Shaders` reads them so.
   @textures [:color, :metallic_roughness, :normal, :occlusion, :emissive]
   # As the most corners of one draw in `Vole.Card.Passes`, but for a whole model: a small file can show one mesh many times.
   @corners 268_435_456
+  # One place of a compute shader finds the whole pose, so its nodes, joints and weights have a limit together. The other one is for all corners that move, each one with its targets.
+  @pose 65_536
+  @moves 67_108_864
+  @none 0xFFFFFFFF
   # Over each float of 32 bits.
   @far 1.0e39
   @here {1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0}
 
   def corners, do: @corners
+  @doc false
+  def moves, do: @moves
 
   @doc """
-  Gives `{:ok, %{bytes: bytes, box: box, parts: parts, images: images}}` or `{:error, text}`, see `Vole.Model`. `max` is the most bytes of the file and the model together.
+  Gives `{:ok, %{bytes: bytes, box: box, parts: parts, images: images, clips: clips, move: move}}` or `{:error, text}`, see `Vole.Model`. `max` is the most bytes of the file and the model together.
   A texture of a part has the `key` of its image here, and the options of its sampler. With `images: false` the images are not looked at.
   """
   def read(path, max, opts \\ []) do
@@ -41,15 +47,16 @@ defmodule Vole.Gltf do
   end
 
   defp made(path, max, images) do
-    st = %{path: path, left: max, max: max, json: %{}, bin: nil, buffers: %{}, meshes: %{}, seen: %{}, known: %{}, blocks: [], at: 0, parts: [], images: %{}, extensions: []}
+    st = %{path: path, left: max, max: max, json: %{}, bin: nil, buffers: %{}, meshes: %{}, seen: %{}, known: %{}, order: [], blocks: [], at: 0, parts: [], images: %{}, extensions: []}
     {json, st} = json(st)
     named = list(json, "extensionsUsed") ++ list(json, "extensionsRequired")
     st = %{st | extensions: Enum.filter(@extensions, &(&1 in named))}
-    st = %{st | json: Map.new(~w(accessors buffers bufferViews images materials meshes nodes samplers scenes textures), &{&1, List.to_tuple(list(json, &1))})}
-    st = walk(st, roots(st, json), @here)
+    st = %{st | json: Map.new(~w(accessors buffers bufferViews images materials meshes nodes samplers scenes skins textures), &{&1, List.to_tuple(list(json, &1))})}
+    st = walk(st, roots(st, json), nil, @here)
     st.parts == [] && wrong("has no triangles in its scene")
     corners = st.parts |> Enum.map(& &1.count) |> Enum.sum()
     corners <= @corners || wrong("has #{corners} corners of triangles in its scene, and the most is #{@corners}")
+    {clips, skins, move, st} = move(st, json)
     {images, st} = if(images, do: Enum.map_reduce(st.images, st, &image/2), else: {[], st})
     {bytes, boxes} = st.blocks |> Enum.reverse() |> Enum.map_reduce(%{}, fn {at, read}, boxes ->
       case read.() do
@@ -57,10 +64,11 @@ defmodule Vole.Gltf do
         bytes -> {bytes, boxes}
       end
     end)
-    parts = for part <- Enum.reverse(st.parts), do: Map.put(part, :box, moved(boxes[part.places], part.matrix))
+    skins = Map.new(skins, fn {i, skin} -> {i, reach(skin, boxes[skin.bind])} end)
+    parts = for part <- Enum.reverse(st.parts), do: part |> boxed(boxes, skins) |> Map.delete(:from)
     box = parts |> Enum.map(& &1.box) |> Enum.reduce(fn {a, b}, {c, d} -> {both(a, c, &min/2), both(b, d, &max/2)} end)
     for corner <- Tuple.to_list(box), v <- Tuple.to_list(corner), do: abs(v) <= 1.0e28 || wrong("is too large")
-    {:ok, %{bytes: IO.iodata_to_binary(bytes), box: box, parts: parts, images: images}}
+    {:ok, %{bytes: IO.iodata_to_binary(bytes), box: box, parts: parts, images: images, move: move, clips: Map.new(clips, fn {name, clocks} -> {name, clocks |> Enum.map(&boxes[&1]) |> Enum.max(fn -> 0.0 end)} end)}}
   catch
     {:wrong, why} -> {:error, "the model #{path} #{why}"}
   end
@@ -212,14 +220,14 @@ defmodule Vole.Gltf do
   defp roots(st, json), do: st |> item("scenes", json["scene"] || 0) |> list("nodes")
 
   # A node has one place in the tree, so this also ends when a node is inside of itself.
-  defp walk(st, nodes, matrix) do
+  defp walk(st, nodes, parent, matrix) do
     Enum.reduce(nodes, st, fn i, st ->
       node = item(st, "nodes", i)
       is_map_key(st.seen, i) && wrong("has nodes[#{i}] at two places of its tree")
       matrix = times(matrix, matrix(node))
-      st = %{st | seen: Map.put(st.seen, i, true)}
-      st = if node["mesh"] == nil, do: st, else: mesh(st, node["mesh"], matrix)
-      walk(st, list(node, "children"), matrix)
+      st = %{st | seen: Map.put(st.seen, i, parent), order: [i | st.order]}
+      st = if node["mesh"] == nil, do: st, else: mesh(st, i, node, matrix)
+      walk(st, list(node, "children"), i, matrix)
     end)
   end
 
@@ -229,15 +237,18 @@ defmodule Vole.Gltf do
     {a, d, g, x, b, e, h, y, c, f, i, z}
   end
   defp matrix(node) do
-    [x, y, z] = numbers(node, "translation", [0.0, 0.0, 0.0])
-    [a, b, c, d] = numbers(node, "rotation", [0.0, 0.0, 0.0, 1.0])
-    [p, q, r] = numbers(node, "scale", [1.0, 1.0, 1.0])
+    [x, y, z, a, b, c, d, p, q, r] = rest(node)
+    {(1 - 2 * (b * b + c * c)) * p, 2 * (a * b - c * d) * q, 2 * (a * c + b * d) * r, x,
+     2 * (a * b + c * d) * p, (1 - 2 * (a * a + c * c)) * q, 2 * (b * c - a * d) * r, y,
+     2 * (a * c - b * d) * p, 2 * (b * c + a * d) * q, (1 - 2 * (a * a + b * b)) * r, z}
+  end
+  # Its place, its turn with the length 1, and its scale.
+  defp rest(node), do: numbers(node, "translation", [0.0, 0.0, 0.0]) ++ (node |> numbers("rotation", [0.0, 0.0, 0.0, 1.0]) |> turn()) ++ numbers(node, "scale", [1.0, 1.0, 1.0])
+  defp turn([a, b, c, d]) do
     long = a * a + b * b + c * c + d * d
     long > 1.0e-6 || wrong("has a rotation with no direction")
-    s = 2 / long
-    {(1 - s * (b * b + c * c)) * p, s * (a * b - c * d) * q, s * (a * c + b * d) * r, x,
-     s * (a * b + c * d) * p, (1 - s * (a * a + c * c)) * q, s * (b * c - a * d) * r, y,
-     s * (a * c - b * d) * p, s * (b * c + a * d) * q, (1 - s * (a * a + b * b)) * r, z}
+    k = 1 / :math.sqrt(long)
+    [a * k, b * k, c * k, d * k]
   end
   defp times({a, b, c, x, d, e, f, y, g, h, i, z}, {k, l, m, u, n, o, p, v, q, r, s, w}) do
     {small(a * k + b * n + c * q), small(a * l + b * o + c * r), small(a * m + b * p + c * s), small(a * u + b * v + c * w + x),
@@ -256,18 +267,23 @@ defmodule Vole.Gltf do
 
   # --- the parts ---
 
-  # Many nodes can show one mesh, and its blocks are there one time.
-  defp mesh(st, i, matrix) do
+  # Many nodes can show one mesh, and its blocks are there one time. `from` is the node with its skin, and what `move/2` and `boxed/3` need of the part.
+  defp mesh(st, node, %{"mesh" => i} = json, matrix) do
     {parts, st} = case st.meshes do
       %{^i => parts} -> {parts, st}
       _ ->
         {parts, st} = st |> item("meshes", i) |> list("primitives") |> Enum.flat_map_reduce(st, &part(&2, map(&1, "meshes[#{i}]")))
+        match?([_, _ | _], Enum.uniq_by(parts, &(&1.targets && &1.targets.count))) && wrong("has parts with different numbers of targets in meshes[#{i}]")
         {parts, %{st | meshes: Map.put(st.meshes, i, parts)}}
     end
     mirrored = mirrored?(matrix)
     # A part takes about 2.5 KB in the memory of the program, also when its mesh is there one time.
     st = spend(st, 2500 * length(parts))
-    %{st | parts: Enum.reduce(parts, st.parts, &[Map.merge(&1, %{matrix: matrix, mirrored: mirrored}) | &2])}
+    %{st | parts: Enum.reduce(parts, st.parts, fn part, all ->
+      # A skin without joints in the corners means nothing.
+      skin = if(part.from.attributes["JOINTS_0"], do: json["skin"])
+      [Map.merge(part, %{matrix: if(skin, do: @here, else: matrix), mirrored: mirrored, from: Map.merge(part.from, %{node: node, skin: skin})}) | all]
+    end)}
   end
 
   # Points and lines, and corners with no place, give nothing.
@@ -285,7 +301,7 @@ defmodule Vole.Gltf do
       if count == 0 do
         {[], st}
       else
-        {at, st} = block(st, {:places, attributes["POSITION"]}, 12 * n, places.cost, fn -> b = floats(places, places.whole); {b, box(b)} end)
+        {at, st} = block(st, {"POSITION", attributes["POSITION"]}, 12 * n, places.cost, fn -> places(places) end)
         {normals, st} = corners(st, attributes, "NORMAL", n, 12, ["VEC3"], small_types(st, [5126], [5120, 5122]), &floats(&1, false))
         {colors, st} = corners(st, attributes, "COLOR_0", n, 8, ["VEC3", "VEC4"], [5121, 5123, 5126], &colors/1)
         # Only what a texture reads. glTF gives tangents a meaning only beside normals.
@@ -297,7 +313,8 @@ defmodule Vole.Gltf do
         {tangents, st} = if(normals && material.textures[:normal], do: corners(st, attributes, "TANGENT", n, 16, ["VEC4"], small_types(st, [5126], [5120, 5122]), &floats(&1, false)), else: {nil, st})
         {moves, st} = if(moves, do: block(st, {:moves, prim["material"]}, byte_size(moves), 0, fn -> moves end), else: {nil, st})
         {first, st} = block(st, {:indices, prim["indices"], mode, n}, 4 * count, indices.cost + 4 * indices.count, fn -> indices.read.() |> wide(indices.type, n) |> triangles(mode, count) end)
-        {[%{first: first, count: count, places: at, normals: normals, colors: colors, uv0: uv0, uv1: uv1, tangents: tangents, moves: moves, material: material}], st}
+        {targets, shifts, st} = targets(st, list(prim, "targets"), n, normals, tangents)
+        {[%{first: first, count: count, corners: n, node: nil, skin: nil, targets: targets, from: %{attributes: attributes, shifts: shifts}, places: at, normals: normals, colors: colors, uv0: uv0, uv1: uv1, tangents: tangents, moves: moves, material: material}], st}
       end
     end
   end
@@ -309,6 +326,21 @@ defmodule Vole.Gltf do
       a.count == n || wrong("has #{n} places and #{a.count} of #{name}")
       block(st, {name, attributes[name]}, size * n, a.cost, fn -> read.(a) end)
     end
+  end
+  defp places(a), do: with(b <- floats(a, a.whole), do: {b, box(b)})
+  # A table with three first words for each morph target: what it adds to the places, the normals and the tangents. It has only what the part has too. `shifts` are the first words of the places.
+  defp targets(st, [], _, _, _), do: {nil, [], st}
+  defp targets(st, targets, n, normals, tangents) do
+    {all, st} = Enum.map_reduce(targets, st, fn target, st ->
+      target = map(target, "a target")
+      {places, st} = corners(st, target, "POSITION", n, 12, ["VEC3"], small_types(st, [5126], [5120, 5121, 5122, 5123]), &places/1)
+      {normals, st} = if(normals, do: corners(st, target, "NORMAL", n, 12, ["VEC3"], small_types(st, [5126], [5120, 5122]), &floats(&1, false)), else: {nil, st})
+      {tangents, st} = if(tangents, do: corners(st, target, "TANGENT", n, 12, ["VEC3"], small_types(st, [5126], [5120, 5122]), &floats(&1, false)), else: {nil, st})
+      {[places, normals, tangents], st}
+    end)
+    # No other block begins at this word, so the key is new.
+    {first, st} = block(st, {:targets, st.at}, 12 * length(all), 0, fn -> for(one <- all, at <- one, do: <<at || @none::little-32>>) end)
+    {%{first: first, count: length(all)}, Enum.map(all, &hd/1), st}
   end
   # The number of the first word of a block. Each one ends at a whole word.
   defp block(%{known: known} = st, key, _, _, _) when is_map_key(known, key), do: {known[key], st}
@@ -406,6 +438,211 @@ defmodule Vole.Gltf do
     {:wrong, why} -> raise ArgumentError, "#{name} #{why}"
   end
   defp unit(v), do: v |> max(0.0) |> min(1.0)
+
+  # --- the movement ---
+
+  # Gives `{clips, skins, move, st}`. `clips` has the name of each clip with the first words of its times. `Vole.Model` says what `move` has, and what `node`, `skin` and `targets` of a part are.
+  defp move(st, json) do
+    clips = json |> list("animations") |> Enum.with_index() |> Enum.map(fn {clip, i} -> channels(st, map(clip, "animations[#{i}]"), "animations[#{i}]") end)
+    if clips == [] and not Enum.any?(st.parts, &(&1.targets || &1.from.skin)), do: {[], %{}, nil, st}, else: move(st, list(json, "animations"), clips)
+  end
+  defp move(st, names, clips) do
+    # What a clip moves, also with a node above it.
+    own = for clip <- clips, {i, way, _} <- clip, way < 3, into: %{}, do: {i, true}
+    moving = st.order |> Enum.reverse() |> Enum.reduce(own, fn i, all -> if(is_map_key(all, st.seen[i]), do: Map.put(all, i, true), else: all) end)
+    {skins, {bones, st}} = st.parts |> Enum.map(& &1.from.skin) |> Enum.uniq() |> Enum.reject(&is_nil/1) |> Enum.map_reduce({0, st}, &skin/2)
+    shapes = for %{targets: %{count: n}, from: %{node: i}} <- st.parts, into: %{}, do: {i, n}
+    # Only the nodes that lead to something that moves, with all that are above them.
+    needed = for %{from: %{node: i, skin: nil}} <- st.parts, is_map_key(moving, i), into: Map.new(shapes, fn {i, _} -> {i, true} end), do: {i, true}
+    needed = for {_, skin} <- skins, i <- skin.joints, into: needed, do: {i, true}
+    needed = Enum.reduce(st.order, needed, fn i, all -> if(is_map_key(all, i), do: Map.put(all, st.seen[i], true), else: all) end)
+    order = for i <- Enum.reverse(st.order), is_map_key(needed, i), do: i
+    numbers = order |> Enum.with_index() |> Map.new()
+    weights = shapes |> Map.values() |> Enum.sum()
+    all = map_size(numbers) + bones + weights
+    all <= @pose || wrong("moves #{all} nodes, joints and weights, and the most is #{@pose}")
+
+    {nodes, {_, firsts}} = Enum.map_reduce(order, {0, %{}}, fn i, {at, firsts} ->
+      node = item(st, "nodes", i)
+      is_map_key(own, i) and node["matrix"] != nil && wrong("has a matrix in nodes[#{i}], and a clip that moves it")
+      n = shapes[i] || 0
+      {kind, rest} = if(node["matrix"] == nil, do: {0, rest(node) ++ [0.0, 0.0]}, else: {1, Tuple.to_list(matrix(node))})
+      {[<<numbers[st.seen[i]] || @none::little-32, kind::little-32, at::little-32, n::little-32>> | reals(rest)], {at + n, Map.put(firsts, i, at)}}
+    end)
+    still = for i <- order, n = shapes[i], node = item(st, "nodes", i), do: %{"weights" => node["weights"] || item(st, "meshes", node["mesh"])["weights"]} |> numbers("weights", List.duplicate(0.0, n))
+    {nodes, st} = block(st, :nodes, 64 * map_size(numbers), 0, fn -> nodes end)
+    {rest, st} = block(st, :weights, 4 * weights, 0, fn -> Enum.map(still, &reals/1) end)
+    {joints, st} = block(st, :joints, 8 * bones, 0, fn -> for({_, skin} <- skins, {i, k} <- Enum.with_index(skin.joints), do: <<numbers[i]::little-32, skin.bind + 12 * k::little-32>>) end)
+
+    # The matrix of each node at rest, for the boxes.
+    matrices = if(skins == [], do: %{}, else: Enum.reduce(order, %{nil => @here}, &Map.put(&2, &1, times(&2[st.seen[&1]], matrix(item(st, "nodes", &1))))))
+    skins = Map.new(skins, fn {i, skin} -> {i, Map.put(skin, :matrices, Enum.map(skin.joints, &matrices[&1]))} end)
+    still = shapes |> Map.keys() |> Enum.sort_by(&firsts[&1]) |> Enum.zip(still) |> Map.new()
+    {parts, {_, st}} = Enum.map_reduce(st.parts, {0, st}, fn part, {done, st} ->
+      %{node: i, skin: skin} = part.from
+      {skin, st} = if(skin == nil, do: {nil, st}, else: bones(st, part, skins[skin]))
+      targets = part.targets && Map.put(part.targets, :weights, firsts[i])
+      moves = skin != nil or targets != nil
+      done = done + if(moves, do: part.corners * (1 + (shapes[i] || 0)), else: 0)
+      done <= @moves || wrong("moves too many corners with their targets, and the most is #{@moves}")
+      # The moved corners of one such model: a place, a normal and a tangent.
+      st = if(moves, do: spend(st, 40 * part.corners), else: st)
+      {%{part | node: if(skin == nil, do: numbers[i]), skin: skin, targets: targets, from: Map.put(part.from, :weights, still[i] || [])}, {done, st}}
+    end)
+
+    {clips, st} = Enum.map_reduce(clips, %{st | parts: parts}, fn clip, st ->
+      {all, st} = Enum.map_reduce(clip, st, fn {i, way, sampler}, st -> sampler(st, sampler, numbers[i], way, if(way == 3, do: shapes[i], else: Enum.at([3, 4, 3], way))) end)
+      table = for({_, row} <- all, row != nil, do: row) |> Enum.sort()
+      # One word more, because a driver can load the first word after the last row before it knows that no row is there.
+      {first, st} = block(st, {:clip, st.at, table == []}, 32 * length(table) + 4, 0, fn -> [for(row <- table, v <- row, do: <<v::little-32>>), <<0::32>>] end)
+      {{all |> Enum.map(&elem(&1, 0)) |> Enum.uniq(), {first, length(table)}}, st}
+    end)
+    names = names(names)
+    move = %{nodes: {nodes, map_size(numbers)}, joints: {joints, bones}, weights: {rest, weights}, clips: names |> Enum.zip(Enum.map(clips, &elem(&1, 1))) |> Map.new()}
+    {Enum.zip(names, Enum.map(clips, &elem(&1, 0))), skins, if(order != [], do: move), st}
+  end
+  defp reals(all), do: for(v <- all, do: <<v::float-little-32>>)
+
+  # The first clip with a name has it. Each other one has its number, and with more signs when a clip before it is named so.
+  defp names(clips) do
+    {names, _} = clips |> Enum.with_index() |> Enum.map_reduce(%{}, fn {clip, i}, taken ->
+      name = if(is_binary(clip["name"]) and not is_map_key(taken, clip["name"]), do: :binary.copy(clip["name"]), else: free(taken, Integer.to_string(i)))
+      {name, Map.put(taken, name, true)}
+    end)
+    names
+  end
+  defp free(taken, name), do: if(is_map_key(taken, name), do: free(taken, name <> "_"), else: name)
+
+  # `{node, way, sampler}` for each channel, with 0 to 3 for the place, the turn, the scale and the weights. One with no node belongs to an extension.
+  defp channels(st, clip, name) do
+    samplers = clip |> list("samplers") |> List.to_tuple()
+    all = for channel <- list(clip, "channels"), channel = map(channel, "a channel of #{name}"), target = map(channel["target"], "a channel of #{name}"), target["node"] != nil do
+      item(st, "nodes", target["node"])
+      way = Enum.find_index(~w(translation rotation scale weights), &(&1 == target["path"])) || wrong("has a channel for #{show(target["path"])} in #{name}")
+      i = channel["sampler"]
+      is_integer(i) and i >= 0 and i < tuple_size(samplers) || wrong("has no sampler #{show(i)} in #{name}")
+      {target["node"], way, map(elem(samplers, i), "a sampler of #{name}")}
+    end
+    length(Enum.uniq_by(all, fn {i, way, _} -> {i, way} end)) == length(all) || wrong("has two channels for one thing in #{name}")
+    all
+  end
+
+  # `{first word of the times, row}`. What moves nothing in the scene has no row, but its times count for the length of the clip.
+  defp sampler(st, s, node, way, size) do
+    {times, st} = accessor(st, s["input"], ["SCALAR"], [5126])
+    {clock, st} = block(st, {:times, s["input"]}, 4 * times.count, times.cost, fn -> with(b <- times.read.(), do: {b, clock(b, nil)}) end)
+    if node == nil or size == nil do
+      {{clock, nil}, st}
+    else
+      kind = case s["interpolation"] do nil -> 0; "LINEAR" -> 0; "STEP" -> 1; "CUBICSPLINE" -> 2; other -> wrong("has an interpolation of #{show(other)}") end
+      small = if(way in [1, 3], do: [5120, 5121, 5122, 5123], else: [])
+      {values, st} = accessor(st, s["output"], [Enum.at(["VEC3", "VEC4", "VEC3", "SCALAR"], way)], [5126 | small])
+      n = times.count * if(kind == 2, do: 3, else: 1) * if(way == 3, do: size, else: 1)
+      values.count == n || wrong("has #{values.count} values for the times of a clip, and it needs #{n}")
+      {first, st} = block(st, {:values, s["output"], way == 1 && kind == 2}, 4 * n * @kinds[values.kind], values.cost, fn ->
+        b = floats(values, false)
+        real?(b) || wrong("has a value of a clip that is no number, or too large")
+        if(way == 1, do: turns(b, kind), else: b)
+      end)
+      {{clock, [node, way, kind, times.count, clock, first, size, 0]}, st}
+    end
+  end
+  # The last time. Each one is after the one before it, by more than what a card takes as 0.
+  defp clock(<<t::float-little-32, rest::binary>>, last) when t >= 0 and t <= 1.0e9 and (last == nil or t - last > 1.0e-30), do: clock(rest, t)
+  defp clock("", last), do: last
+  defp clock(_, _), do: wrong("has times in a clip that do not rise from 0 or more")
+  # Turns with the length 1. Those of a spline stay as they are, because their tangents belong to them, but none has the length 0.
+  defp turns(b, 2) do
+    for <<_::128, a::float-little-32, b::float-little-32, c::float-little-32, d::float-little-32, _::128 <- b>>, do: turn([a, b, c, d])
+    b
+  end
+  defp turns(b, _), do: for(<<a::float-little-32, b::float-little-32, c::float-little-32, d::float-little-32 <- b>>, v <- turn([a, b, c, d]), into: <<>>, do: <<v::float-little-32>>)
+
+  # The joints of a skin with the number of the first one among all joints, and the first word of its matrices at rest, three rows with four floats each.
+  defp skin(i, {at, st}) do
+    skin = item(st, "skins", i)
+    joints = list(skin, "joints")
+    joints == [] && wrong("has no joints in skins[#{i}]")
+    for joint <- joints, do: is_map_key(st.seen, joint) || wrong("has the joint #{show(joint)} in skins[#{i}], which is no node of its scene")
+    n = length(joints)
+    {bind, st} = if skin["inverseBindMatrices"] == nil do
+      block(st, {:bind, n}, 48 * n, 0, fn -> with(b <- :binary.copy(IO.iodata_to_binary(reals(Tuple.to_list(@here))), n), do: {b, b}) end)
+    else
+      {a, st} = accessor(st, skin["inverseBindMatrices"], ["MAT4"], [5126])
+      a.count >= n || wrong("has #{n} joints and #{a.count} matrices in skins[#{i}]")
+      block(st, {"MAT4", skin["inverseBindMatrices"]}, 48 * a.count, a.cost, fn ->
+        b = a.read.()
+        real?(b) || wrong("has a matrix of a joint that is no number, or too large")
+        b = for <<a::binary-4, b::binary-4, c::binary-4, _::32, d::binary-4, e::binary-4, f::binary-4, _::32, g::binary-4, h::binary-4, i::binary-4, _::32, x::binary-4, y::binary-4, z::binary-4, _::32 <- b>>, into: <<>>, do: <<a::binary, d::binary, g::binary, x::binary, b::binary, e::binary, h::binary, y::binary, c::binary, f::binary, i::binary, z::binary>>
+        {b, b}
+      end)
+    end
+    {{i, %{joints: joints, count: n, first: at, bind: bind}}, {at + n, st}}
+  end
+
+  # The joints and weights of each corner: four joints with 16 bits, then four floats, and the same again with a second set.
+  # shortcut: more than eight joints for one corner are left out, and no program that people use writes them.
+  defp bones(st, %{corners: n, from: %{attributes: attributes}}, skin) do
+    sets = if(attributes["JOINTS_1"], do: 2, else: 1)
+    {all, st} = Enum.map_reduce(0..(sets - 1), st, fn set, st ->
+      {joints, st} = accessor(st, attributes["JOINTS_#{set}"], ["VEC4"], [5121, 5123])
+      {weights, st} = accessor(st, attributes["WEIGHTS_#{set}"], ["VEC4"], [5121, 5123, 5126])
+      joints.count == n and weights.count == n || wrong("has #{n} places, #{joints.count} of JOINTS_#{set} and #{weights.count} of WEIGHTS_#{set}")
+      {{joints, weights}, st}
+    end)
+    key = {:bones, for(name <- ~w(JOINTS_0 WEIGHTS_0 JOINTS_1 WEIGHTS_1), do: attributes[name]), skin.count}
+    {first, st} = block(st, key, 24 * sets * n, for({a, b} <- all, do: a.cost + b.cost) |> Enum.sum(), fn ->
+      [{j, w} | more] = for {joints, weights} <- all, do: {if(joints.type == 5121, do: for(<<v <- joints.read.()>>, into: <<>>, do: <<v::little-16>>), else: joints.read.()), floats(weights, false)}
+      {k, v} = List.first(more, {nil, nil})
+      bones(j, w, k, v, skin.count, <<>>)
+    end)
+    {%{joints: skin.first, count: skin.count, first: first, sets: sets}, st}
+  end
+  defp bones("", _, _, _, _, done), do: done
+  defp bones(<<j::binary-8, js::binary>>, <<w::binary-16, ws::binary>>, nil, nil, most, done), do: bones(js, ws, nil, nil, most, <<done::binary, four(j, w, sum(w), most)::binary>>)
+  defp bones(<<j::binary-8, js::binary>>, <<w::binary-16, ws::binary>>, <<k::binary-8, ks::binary>>, <<v::binary-16, vs::binary>>, most, done) do
+    sum = sum(w) + sum(v)
+    bones(js, ws, ks, vs, most, <<done::binary, four(j, w, sum, most)::binary, four(k, v, if(sum == 0, do: 1.0, else: sum), most)::binary>>)
+  end
+  defp sum(<<a::float-little-32, b::float-little-32, c::float-little-32, d::float-little-32>>) when a >= 0 and b >= 0 and c >= 0 and d >= 0, do: a + b + c + d
+  defp sum(_), do: wrong("has a weight of a joint that is under 0 or no number")
+  # The weights add up to 1. A corner with none goes with its first joint.
+  defp four(<<i::little-16, _::binary>>, _, sum, most) when sum == 0, do: <<if(i < most, do: i, else: 0)::little-16, 0::48, 1.0::float-little-32, 0::96>>
+  defp four(<<i::little-16, j::little-16, k::little-16, l::little-16>>, <<a::float-little-32, b::float-little-32, c::float-little-32, d::float-little-32>>, sum, most) do
+    <<joint(i, a, most)::little-16, joint(j, b, most)::little-16, joint(k, c, most)::little-16, joint(l, d, most)::little-16, a / sum::float-little-32, b / sum::float-little-32, c / sum::float-little-32, d / sum::float-little-32>>
+  end
+  defp joint(i, _, most) when i < most, do: i
+  defp joint(_, w, _) when w == 0, do: 0
+  defp joint(i, _, most), do: wrong("has a corner at the joint #{i} of #{most}")
+
+  # The box of a part at rest, and if a skin has its front on the other side.
+  defp boxed(part, boxes, skins) do
+    %{skin: skin, shifts: shifts, weights: weights} = Map.merge(%{weights: []}, part.from)
+    box = Enum.zip_reduce(shifts, weights, boxes[part.places], fn at, w, {a, b} = box ->
+      if at == nil or w == 0 do
+        box
+      else
+        {c, d} = moved(boxes[at], {w, 0.0, 0.0, 0.0, 0.0, w, 0.0, 0.0, 0.0, 0.0, w, 0.0})
+        {both(a, c, &+/2), both(b, d, &+/2)}
+      end
+    end)
+    if skin == nil, do: Map.put(part, :box, moved(box, part.matrix)), else: Map.merge(part, %{box: reached(box, skins[skin]), mirrored: skins[skin].mirrored})
+  end
+  # A place stands between the places that its joints give it. So the least and the most of each number in all their matrices hold it, and each part takes the same time with many joints.
+  # shortcut: the box is right when the file stands as its skin was made, and too large when not. A smaller one needs the joints of each corner.
+  defp reach(skin, bind) do
+    all = for {matrix, k} <- Enum.with_index(skin.matrices), do: times(matrix, List.to_tuple(for(<<v::float-little-32 <- binary_part(bind, 48 * k, 48)>>, do: v)))
+    {least, most} = Enum.reduce(all, {Tuple.to_list(hd(all)), Tuple.to_list(hd(all))}, fn m, {a, b} -> with(m <- Tuple.to_list(m), do: {Enum.zip_with(a, m, &min/2), Enum.zip_with(b, m, &max/2)}) end)
+    %{rows: least |> Enum.zip(most) |> Enum.chunk_every(4), mirrored: mirrored?(hd(all))}
+  end
+  defp reached({{x0, y0, z0}, {x1, y1, z1}}, %{rows: rows}) do
+    sides = for [a, b, c, {least, most}] <- rows do
+      {lows, highs} = [{a, x0, x1}, {b, y0, y1}, {c, z0, z1}] |> Enum.map(fn {{p, q}, u, v} -> Enum.min_max([p * u, p * v, q * u, q * v]) end) |> Enum.unzip()
+      {least + Enum.sum(lows), most + Enum.sum(highs)}
+    end
+    {least, most} = Enum.unzip(sides)
+    {List.to_tuple(least), List.to_tuple(most)}
+  end
 
   # --- the numbers of the corners ---
 

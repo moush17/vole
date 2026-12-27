@@ -17,10 +17,11 @@ defmodule Vole.Card.Passes do
   @read [:VK_ACCESS_2_SHADER_READ_BIT]
   @write [:VK_ACCESS_2_SHADER_READ_BIT, :VK_ACCESS_2_SHADER_WRITE_BIT]
   @index {[:VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT], [:VK_ACCESS_2_INDEX_READ_BIT]}
+  @counts {[:VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT], [:VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT]}
 
   @black {0.0, 0.0, 0.0, 1.0}
   @render [to: :screen, clear: @black, depth: nil, clear_depth: 1.0, samples: 1, reads: [], name: nil]
-  @draw [count: nil, first: 0, instances: 1, indices: nil, push: [], blend: :none, cull: :none, depth: :less]
+  @draw [count: nil, first: 0, instances: 1, indices: nil, counts: nil, push: [], blend: :none, cull: :none, depth: :less]
   @corners 268_435_456
   @compares %{less: :VK_COMPARE_OP_LESS, less_equal: :VK_COMPARE_OP_LESS_OR_EQUAL, equal: :VK_COMPARE_OP_EQUAL, always: :VK_COMPARE_OP_ALWAYS, greater: :VK_COMPARE_OP_GREATER}
 
@@ -31,6 +32,15 @@ defmodule Vole.Card.Passes do
     place == :run or Enum.any?(passes, &(&1[:to] && :screen in &1.to)) || bad("no pass draws to :screen. The last pass of a scene needs no to:")
     passes
   end
+
+  @doc "A checked list again. It raises when one of its objects is gone since then, and nothing else of the list can be other now."
+  def here!(passes, objects) do
+    for h <- passes |> Enum.flat_map(&handles_of/1) |> Enum.uniq(), id(h) not in [nil, :screen], do: objects.(h)
+    passes
+  end
+  defp handles_of(%{kind: :render, held: {indices, counts, pushed}} = p), do: p.to ++ [p.depth | p.reads] ++ indices ++ counts ++ pushed
+  defp handles_of(%{kind: :compute} = p), do: p.writes ++ p.reads ++ inside([p.groups, p.push])
+  defp handles_of(%{kind: :mipmaps} = p), do: [p.image]
 
   defp pass({:render, draws, opts}, place, objects) do
     o = options(opts, @render, "a render pass")
@@ -49,9 +59,13 @@ defmodule Vole.Card.Passes do
     o.depth in [nil, true] or image!(o.depth, objects, "depth:").format == :depth || bad("depth: takes true or an image of the format :depth, and not #{name(o.depth)}")
     is_number(o.clear_depth) and o.clear_depth >= 0 and o.clear_depth <= 1 || bad("clear_depth: is a number from 0.0 to 1.0, and not #{inspect(o.clear_depth)}")
     o.depth != nil or not Keyword.has_key?(opts, :clear_depth) || bad("this pass has clear_depth: and no depth:. Give it depth: true")
-    draws = for d <- draws, do: draw(d, o.depth, to, place, objects)
-    for d <- draws, h <- [d.indices | inside(d.push)] ++ handles(o.reads, objects), h != nil, h in [o.depth | to], do: bad("the pass #{inspect(o.name)} draws into #{name(h)} and reads it. Draw into a second image")
-    Map.merge(o, %{kind: :render, place: place, draws: draws, to: to, reads: handles(o.reads, objects)})
+    {draws, _} = Enum.map_reduce(draws, [], &draw(&1, &2, o.depth, to, place, objects))
+    reads = handles(o.reads, objects)
+    indices = distinct(for d <- draws, d.indices, do: d.indices)
+    counts = distinct(for %{counts: {b, _}} <- draws, do: b)
+    pushed = distinct(for d <- draws, h <- inside(d.push), id(h), do: h)
+    for h <- indices ++ pushed ++ if(draws == [], do: [], else: reads), h in [o.depth | to], do: bad("the pass #{inspect(o.name)} draws into #{name(h)} and reads it. Draw into a second image")
+    Map.merge(o, %{kind: :render, place: place, draws: draws, to: to, reads: reads, held: {indices, counts, pushed}})
   end
   defp pass({:render, draws}, place, objects), do: pass({:render, draws, []}, place, objects)
   defp pass({:compute, code, opts}, place, objects) do
@@ -65,8 +79,8 @@ defmodule Vole.Card.Passes do
       {x, y, z} when x in 0..65_535 and y in 0..65_535 and z in 0..65_535 -> :ok
       other -> bad("groups: is {x, y, z} with at most 65,535 each, or {:each, image, pixels}, and not #{inspect(other)}")
     end
-    :size not in inside(o.push) || bad(":size is the size of the target of a render pass. A compute shader takes the size of its image")
-    push!(o.push, [code], place, objects)
+    place == :scene or :size not in inside(o.push) || bad("run/1 has no :size for a compute shader, because it has no screen. The shader takes the size of its image")
+    fields!({code, nil, pushed!(o.push, place, objects)})
     Map.merge(o, %{kind: :compute, code: code, reads: handles(o.reads, objects)})
   end
   defp pass({:mipmaps, image}, _, objects) do
@@ -75,11 +89,15 @@ defmodule Vole.Card.Passes do
   end
   defp pass(other, _, _), do: bad("a pass is {:render, draws, options}, {:compute, shader, options} or {:mipmaps, image}, and not #{inspect(other, limit: 5)}")
 
-  defp draw({:draw, vertex, fragment, opts}, depth, to, place, objects) do
+  # `right` are the shaders of the draws before it in the pass, each two with the number of bytes that they got. Most draws of a pass have the same ones.
+  defp draw({:draw, vertex, fragment, opts}, right, depth, to, place, objects) do
     o = options(opts, @draw, "a draw")
-    shader!(vertex, 0, "{:draw, vertex, fragment, _}")
+    known = Enum.any?(right, &match?({^vertex, ^fragment, _}, &1))
+    known || shader!(vertex, 0, "{:draw, vertex, fragment, _}")
     # A pass with only a depth, as for shadows, needs no colors.
-    if fragment != nil or to != [], do: shader!(fragment, 4, "{:draw, vertex, fragment, _}")
+    if not known and (fragment != nil or to != []), do: shader!(fragment, 4, "{:draw, vertex, fragment, _}")
+    if o.counts, do: counts!(o, opts, objects)
+    o = if(o.counts, do: %{o | count: 0}, else: o)
     is_integer(o.count) and o.count >= 0 || bad("a draw needs count:, the number of its corners")
     is_integer(o.instances) and o.instances >= 0 || bad("instances: is a whole number, and not #{inspect(o.instances)}")
     is_integer(o.first) and o.first >= 0 and o.first + o.count <= 0xFFFFFFFF || bad("first: is the number of the first index or corner, from 0 on, and not #{inspect(o.first)}")
@@ -94,15 +112,25 @@ defmodule Vole.Card.Passes do
       match?(%Buffer{}, o.indices) || bad("indices: is a buffer, and not #{inspect(o.indices)}")
       (o.first + o.count) * 4 <= objects.(o.indices).size || bad("#{if o.first > 0, do: "first: and count: are #{o.first} and", else: "count: is"} #{o.count}, and #{name(o.indices)} has only #{div(objects.(o.indices).size, 4)} indices of 32 bits")
     end
-    push!(o.push, [vertex, fragment], place, objects)
-    Map.merge(o, %{vertex: vertex, fragment: fragment, depth: depth && {compare, keep}})
+    one = {vertex, fragment, pushed!(o.push, place, objects)}
+    right = if(one in right, do: right, else: (fields!(one); [one | right]))
+    {Map.merge(o, %{vertex: vertex, fragment: fragment, depth: depth && {compare, keep}}), right}
   end
-  defp draw(other, _, _, _, _), do: bad("a draw is {:draw, vertex, fragment, options}, and not #{inspect(other, limit: 5)}")
+  defp draw(other, _, _, _, _, _), do: bad("a draw is {:draw, vertex, fragment, options}, and not #{inspect(other, limit: 5)}")
+  # A command is a VkDrawIndexedIndirectCommand with 20 bytes.
+  defp counts!(%{counts: {%Buffer{} = b, n}} = o, opts, objects) when is_integer(n) and n >= 0 do
+    for k <- [:count, :instances, :first], Keyword.has_key?(opts, k), do: bad("a draw with counts: has no #{k}:, because the command in the buffer says it")
+    o.indices || bad("a draw with counts: needs indices:")
+    size = objects.(b).size
+    (n + 1) * 20 <= size || bad("counts: takes the command #{n}, counted from 0, and #{name(b)} has only #{div(size, 20)} commands of 20 bytes")
+  end
+  defp counts!(o, _, _), do: bad("counts: is {buffer, n} with the number of a command from 0 on, and not #{inspect(o.counts, limit: 5)}")
 
   defp options(given, known, what) do
     Keyword.keyword?(given) || bad("the options of #{what} are a keyword list, and not #{inspect(given)}")
-    for {k, _} <- given, not Keyword.has_key?(known, k), do: bad("#{what} has no option #{k}:. It has #{Enum.map_join(known, ", ", fn {k, _} -> "#{k}:" end)}")
-    o = Map.new(Keyword.merge(known, given))
+    o = for {k, v} <- given, reduce: Map.new(known) do
+      o -> is_map_key(o, k) || bad("#{what} has no option #{k}:. It has #{Enum.map_join(known, ", ", fn {k, _} -> "#{k}:" end)}"); %{o | k => v}
+    end
     if is_list(o[:push]), do: Vole.Options.proper!(o.push, "push: is a list of values")
     if o[:push], do: %{o | push: plain(o.push)}, else: o
   end
@@ -113,13 +141,17 @@ defmodule Vole.Card.Passes do
     is_list(list) and not List.improper?(list) || bad("reads: and writes: are lists of buffers and images, and not #{inspect(list, limit: 5)}")
     for h <- list, do: (is_struct(h, Buffer) or is_struct(h, Image) || bad("reads: and writes: hold buffers and images, and not #{inspect(h)}"); objects.(h); h)
   end
-  defp push!(values, shaders, place, objects) do
+  # The number of bytes of `push:`.
+  defp pushed!(values, place, objects) do
     is_list(values) || bad("push: is a list of values or a struct of defgpustruct, and not #{inspect(values)}")
     place == :scene or not Enum.any?(inside(values), &(&1 in [:time, :live])) || bad("run/1 has no :time and no :live, because it is no frame")
     size = byte_size(bytes(values, %{time: 0, size: {1, 1}, objects: objects}))
     size <= 256 || bad("push: has #{size} bytes, and there is room for 256. Put the rest into a buffer")
-    # A shader reads each field, also one that nobody gave, and a wrong address can end the BEAM.
-    for %Shader{push: %{type: {:struct, _, fields}}} = s <- shaders, {field, at, _} <- fields, at >= size do
+    size
+  end
+  # A shader reads each field, also one that nobody gave, and a wrong address can end the BEAM.
+  defp fields!({one, two, size}) do
+    for %Shader{push: %{type: {:struct, _, fields}}} = s <- [one, two], {field, at, _} <- fields, at >= size do
       bad("push: has only #{size} bytes, and the field #{field}: of #{shader_name(s)} begins at the byte #{at}")
     end
   end
@@ -139,15 +171,23 @@ defmodule Vole.Card.Passes do
   defp shader_name(_), do: "the shader"
 
   @doc "The list with the shaders that their modules have now. It raises when one of them is gone or needs other values."
-  def renew(passes) do
+  def renew(passes), do: swapped(passes, &fresh/1)
+  defp swapped(passes, shader) do
     for p <- passes do
       case p.kind do
-        :compute -> %{p | code: fresh(p.code)}
-        :render -> %{p | draws: for(d <- p.draws, do: %{d | vertex: fresh(d.vertex), fragment: fresh(d.fragment)})}
+        :compute -> %{p | code: shader.(p.code)}
+        :render -> %{p | draws: for(d <- p.draws, do: %{d | vertex: shader.(d.vertex), fragment: shader.(d.fragment)})}
         _ -> p
       end
     end
   end
+  @doc "A checked list for the table, as `{list, shaders}` with numbers in place of the shaders. A row has a copy of a term for each place where it stands, and a shader is large."
+  def small(passes) do
+    shaders = Enum.uniq(for(%{kind: :compute} = p <- passes, do: p.code) ++ for(%{kind: :render} = p <- passes, d <- Enum.dedup_by(p.draws, &way/1), s <- [d.vertex, d.fragment], do: s))
+    {swapped(passes, fn s -> Enum.find_index(shaders, &(&1 == s)) end), shaders}
+  end
+  @doc "The list of `small/1`."
+  def large({passes, shaders}), do: swapped(passes, &Enum.at(shaders, &1))
   defp fresh(%Shader{from: {m, name}} = old) do
     Code.ensure_loaded?(m) and function_exported?(m, :__shader__, 1) and name in m.__shader__(:shaders) || bad("the scene uses #{shader_name(old)}, and this shader is gone")
     new = m.__shader__({:shader, name})
@@ -194,13 +234,44 @@ defmodule Vole.Card.Passes do
   defp put(%Sampler{slot: n}, acc, _), do: <<acc::binary, n::little-32>>
   defp put(v, _, _), do: bad("push: and live: take numbers, tuples, bytes, buffers, images, samplers, :time, :live and :size, and not #{inspect(v)}")
   # A struct of `defgpustruct` as a list: its handles, and between them its bytes, so each handle comes to its place.
-  defp plain(%m{} = v) when m not in [Buffer, Image, Sampler], do: if(Type.struct?(m), do: part({:struct, m}, v, nil), else: v)
+  defp plain(%m{} = v) when m not in [Buffer, Image, Sampler], do: if(Type.struct?(m), do: quick(v) || part({:struct, m}, v, nil), else: v)
   defp plain(v), do: v
+  # The function of the struct makes all its bytes in one step, with a 0 in place of each handle. `part/3` takes field after field, for a handle in an array and for the text of a mistake.
+  defp quick(%m{} = v) do
+    with {v, slots} <- zeroed(v, 0, []) do
+      {first, rest} = Enum.reduce(slots, {m.__shader__(:pack, v), []}, fn {at, size, handle}, {bytes, rest} ->
+        <<before::binary-size(^at), _::binary-size(^size), next::binary>> = bytes
+        {before, [handle | if(next == "", do: rest, else: [next | rest])]}
+      end)
+      if(first == "", do: rest, else: [first | rest])
+    end
+  rescue
+    _ in [ArgumentError, MatchError] -> nil
+  end
+  # `{struct, [{place, size, handle}]}` with the last one first, or nil. The struct is at the byte `from`.
+  defp zeroed(%m{} = v, from, slots) do
+    with [_ | _] = all <- m.__shader__(:slots) do
+      Enum.reduce(all, {v, slots}, fn {name, t, at}, {v, slots} ->
+        case {t, Map.fetch!(v, name)} do
+          {{:struct, m}, %m{} = inner} -> with({inner, slots} <- zeroed(inner, from + at, slots), do: {%{v | name => inner}, slots})
+          {{:vec, _, _}, :size} -> {%{v | name => {0, 0}}, [{from + at, 8, :size} | slots]}
+          {{:address, _, _}, h} when is_struct(h, Buffer) or h in [:time, :live] -> {%{v | name => 0}, [{from + at, 8, h} | slots]}
+          {{kind, _, _}, %Image{} = h} when kind in [:texture, :image] -> {%{v | name => 0}, [{from + at, 4, h} | slots]}
+          {:sampler, %Sampler{} = h} -> {%{v | name => 0}, [{from + at, 4, h} | slots]}
+          _ -> {v, slots}
+        end
+      end)
+    else
+      [] -> {v, slots}
+      nil -> nil
+    end
+  end
+  # `where` is the field and its struct, for the text of a mistake. Most values are right, so only a wrong one makes this text.
   defp part({:struct, m} = t, %m{} = v, _) do
     fields = Type.fields(t)
     {places, size} = Type.offsets(fields)
     {parts, at} = Enum.zip(fields, places) |> Enum.flat_map_reduce(0, fn {{name, t, _}, place}, at ->
-      {[<<0::size((place - at) * 8)>> | part(t, Map.get(v, name), "#{name}: of %#{inspect(m)}{}")], place + Type.size(t)}
+      {[<<0::size((place - at) * 8)>> | part(t, Map.get(v, name), {name, m})], place + Type.size(t)}
     end)
     parts ++ [<<0::size((size - at) * 8)>>]
   end
@@ -212,7 +283,7 @@ defmodule Vole.Card.Passes do
   defp part(t, v, where) do
     [Type.pack(t, v)]
   rescue
-    ArgumentError -> bad("#{where} is a #{Type.show(t)}, and not #{inspect(v)}")
+    ArgumentError -> with({name, m} <- where, do: bad("#{name}: of %#{inspect(m)}{} is a #{Type.show(t)}, and not #{inspect(v)}"))
   end
   # The values, also those in tuples and lists.
   defp inside(v) when is_tuple(v), do: v |> Tuple.to_list() |> inside()
@@ -226,13 +297,16 @@ defmodule Vole.Card.Passes do
     targets = for {t, i} <- Enum.with_index(p.to), {stages, access} = @color, id <- [id(t)] ++ if(p.samples > 1, do: [own(p, size, i)], else: []), do: {id, stages, access, true}
     # The result of the depth samples is written at the stage of the colors.
     depth = if p.depth, do: for(id <- if(p.samples > 1 or p.depth == true, do: [own(p, size, :depth)], else: []) ++ if(p.depth == true, do: [], else: [id(p.depth)]), {s, a} <- [@depth | if(p.samples > 1, do: [@color], else: [])], do: {id, s, a, true}), else: []
-    {index_stage, index_read} = @index
-    targets ++ depth ++ for(h <- p.reads, do: {id(h), @shaders, @read, false}) ++
-      for(d <- p.draws, u <- if(d.indices, do: [{id(d.indices), index_stage, index_read, false}], else: []) ++ for(h <- inside(d.push), id = id(h), do: {id, @shaders, @read, false}), do: u)
+    {{index_stage, index_read}, {counts_stage, counts_read}} = {@index, @counts}
+    {indices, counts, pushed} = p.held
+    targets ++ depth ++ for(h <- p.reads ++ pushed, do: {id(h), @shaders, @read, false}) ++
+      for(h <- indices, do: {id(h), index_stage, index_read, false}) ++ for(h <- counts, do: {id(h), counts_stage, counts_read, false})
   end
   # The image of `groups:` gives its size only, but the pass needs it.
   defp used(%{kind: :compute} = p, _), do: for(h <- p.writes, do: {id(h), @compute, @write, true}) ++ for(h <- inside([p.push, p.groups]) ++ p.reads, id = id(h), h not in p.writes, do: {id, @compute, @read, false})
   defp used(%{kind: :mipmaps} = p, _), do: with({s, a} <- @copy, do: [{id(p.image), s, a, true}])
+  # The handles of a list, each one time. Next to each other they are often the same.
+  defp distinct(handles), do: handles |> Enum.dedup() |> Enum.uniq()
   defp id(:screen), do: :screen
   defp id(%{id: id}), do: id
   defp id(_), do: nil
@@ -295,8 +369,10 @@ defmodule Vole.Card.Passes do
 
   @doc "What decides a pipeline: the shaders and options of a draw, with the formats and samples of its pass."
   def pipelines(passes) do
-    Enum.uniq(for(p <- passes, p.kind == :compute, do: {:compute, code(p.code)}) ++ for(p <- passes, p.kind == :render, d <- p.draws, do: pipeline(p, d)))
+    Enum.uniq(for(p <- passes, p.kind == :compute, do: {:compute, code(p.code)}) ++ for(p <- passes, p.kind == :render, key <- p.draws |> Enum.dedup_by(&way/1) |> Enum.map(&pipeline(p, &1)), do: key))
   end
+  # What a draw says of its pipeline. The passes of one list have few of them, and to compare a shader with itself takes no time.
+  defp way(d), do: {d.vertex, d.fragment, d.blend, d.cull, d.depth}
   defp pipeline(p, d), do: {:draw, code(d.vertex), code(d.fragment), d.blend, d.cull, d.depth, Enum.map(p.to, &format/1), p.samples}
 
   @doc "The names of the shaders in each pipeline of a list, for a graphics debugger."
@@ -360,7 +436,7 @@ defmodule Vole.Card.Passes do
       {:each, image, n} -> with({w, h} <- f.size.(image), do: {div(w + n - 1, n), div(h + n - 1, n), 1})
       groups -> groups
     end
-    [{:vkCmdBindPipeline, [f.list, :VK_PIPELINE_BIND_POINT_COMPUTE, f.pipes[{:compute, code(p.code)}]]}, push(p.push, f, {0, 0}), {:vkCmdDispatch, [f.list, x, y, z]}]
+    [{:vkCmdBindPipeline, [f.list, :VK_PIPELINE_BIND_POINT_COMPUTE, f.pipes[{:compute, code(p.code)}]]}, push(p.push, f, if(:size in inside(p.push), do: f.size.(:screen), else: {0, 0})), {:vkCmdDispatch, [f.list, x, y, z]}]
   end
   defp pass_calls(%{kind: :mipmaps, image: i}, f), do: mipmaps(f.list, f.objects.(i))
   defp pass_calls(%{kind: :render} = p, f) do
@@ -384,15 +460,17 @@ defmodule Vole.Card.Passes do
     end)
     [{:vkCmdBeginRendering, [f.list, %{renderArea: area, layerCount: 1, pColorAttachments: colors, pDepthAttachment: depth || nil}]},
      {:vkCmdSetViewport, [f.list, 0, 1, [%{width: w, height: h, maxDepth: 1.0}]]}, {:vkCmdSetScissor, [f.list, 0, 1, [area]]},
-     for d <- p.draws do
-       [{:vkCmdBindPipeline, [f.list, :VK_PIPELINE_BIND_POINT_GRAPHICS, f.pipes[pipeline(p, d)]]}, push(d.push, f, size),
-        if d.indices do
-          b = f.objects.(d.indices)
-          [{:vkCmdBindIndexBuffer, [f.list, b.vk, b.at, :VK_INDEX_TYPE_UINT32]}, {:vkCmdDrawIndexed, [f.list, d.count, d.instances, d.first, 0, 0]}]
-        else
-          {:vkCmdDraw, [f.list, d.count, d.instances, d.first, 0]}
-        end]
-     end, for({head, draws} <- p[:runs] || [], do: {:draws, [f.list, f.layout, filled(head, f, size), draws]}), {:vkCmdEndRendering, [f.list]}]
+     # A pipeline and a buffer of indices stay until the next one, so a draw with those of the one before it does not take them again.
+     p.draws |> Enum.map_reduce({nil, nil}, fn d, {way, indices} ->
+       now = way(d)
+       {[if(now == way, do: [], else: {:vkCmdBindPipeline, [f.list, :VK_PIPELINE_BIND_POINT_GRAPHICS, f.pipes[pipeline(p, d)]]}), push(d.push, f, size),
+         if(d.indices in [nil, indices], do: [], else: with(b <- f.objects.(d.indices), do: {:vkCmdBindIndexBuffer, [f.list, b.vk, b.at, :VK_INDEX_TYPE_UINT32]})),
+         case d do
+           %{indices: nil} -> {:vkCmdDraw, [f.list, d.count, d.instances, d.first, 0]}
+           %{counts: nil} -> {:vkCmdDrawIndexed, [f.list, d.count, d.instances, d.first, 0, 0]}
+           %{counts: {c, n}} -> with(c <- f.objects.(c), do: {:vkCmdDrawIndexedIndirect, [f.list, c.vk, c.at + 20 * n, 1, 20]})
+         end], {now, d.indices || indices}}
+     end) |> elem(0), for({head, draws} <- p[:runs] || [], do: {:draws, [f.list, f.layout, filled(head, f, size), draws]}), {:vkCmdEndRendering, [f.list]}]
   end
   defp push([], _, _), do: []
   defp push(values, f, size), do: with(b <- filled(values, f, size), do: {:vkCmdPushConstants, [f.list, f.layout, :VK_SHADER_STAGE_ALL, 0, with({:each, all} <- b, do: elem(all, 0)) |> byte_size(), b]})

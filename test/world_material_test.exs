@@ -603,7 +603,7 @@ defmodule WorldMaterialTest do
       File.write!(path, <<"glTF", 2::little-32, 28 + byte_size(text) + byte_size(all)::little-32, byte_size(text)::little-32, "JSON", text::binary, byte_size(all)::little-32, "BIN", 0, all::binary>>)
       case Model.load(path) do
         {:ok, %Model{} = model} ->
-          if rem(i, 10) == 0, do: (picture([{:model, model}, @right]); Vole.show([]))
+          if rem(i, 10) == 0, do: (picture([{:model, model}, Tuple.insert_at(@right, 2, shadow: false)]); Vole.show([]))
           Vole.scene(nil)
           Process.delete({World, :main})
           :ok = Model.free(model)

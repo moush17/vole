@@ -12,25 +12,43 @@ defmodule Vole.Model do
   - `places`, `normals`, `colors`, `uv0`, `uv1` and `tangents` of a part: the first word (4 bytes) of its corners in the buffer. All but `places` can be nil.
     A place and a normal are 3 words. A color is 2 words, four numbers of 16 bits where 65535 is 1.0. A place in a texture is 2 words, and only what a texture of the part reads is there. A tangent is 4 words
   - `matrix` of a part: `{a, b, c, x, d, e, f, y, g, h, i, z}`, three rows that move a place into the model. `mirrored`: true when it turns left into right, and then the front has its corners clockwise
-  - `box` of a part: as that of the model, with the matrix in it
+  - `box` of a part: as that of the model, with the matrix in it. For a part that moves it holds the part as the file stands at rest, and a clip can leave it
   - `material` of a part: `color` as `{r, g, b, a}` in linear light with the alpha beside it, `metallic`, `roughness`, `emissive` as `{r, g, b}`, `double_sided`, `normal_scale` and `occlusion_strength`.
     `alpha` is `:opaque`, `:mask` (nothing is there where the alpha is under `cutoff`) or `:blend`. With `unlit: true` the color is shown as it is, with no light on it
   - `textures` of a material: a map with those of `:color`, `:metallic_roughness`, `:normal`, `:occlusion` and `:emissive` that the file has.
     Each one is `%{image: image, sampler: sampler, set: 0}` for a shader, and `set` 1 reads with `uv1`. `images` of the model has all images. The alpha of a color is beside it
   - `moves` of a part: nil, or the first word of 30 floats, six for each of these five textures in this order. A place `{u, v}` of a texture with `{a, b, x, c, d, y}` becomes `{a * u + b * v + x, c * u + d * v + y}`
 
+  - `clips`: a map from the name of each clip to its length in seconds. A clip with no name, or with one that another clip has, has its number in the file as text, from `"0"`
+  - `node` of a part: the number of the node that carries it, when a clip can move that node, or nil. `corners`: how many corners it has
+  - `skin` of a part: nil, or `%{joints: joints, count: count, first: first, sets: sets}`. Then `matrix` moves nothing, because the joints say where each corner stands
+  - `targets` of a part: nil, or `%{first: first, count: count, weights: weights}` for its morph targets
+  - `move`: nil when nothing in the model can move, or the first words of the tables for clips, joints and targets. `lib/vole/model.ex` has them word by word
+
   A texture is a PNG, JPEG or WebP file, in the model or beside it. Its sampler counts, but the filter for near counts for far too.
   These extensions work: `KHR_materials_unlit`, `KHR_materials_emissive_strength`, `KHR_texture_transform`, `KHR_mesh_quantization` and `EXT_texture_webp`.
-  A file that requires another one gives an error with its name. Vole leaves out points, lines, clips, skins and morph targets.
+  A file that requires another one gives an error with its name. Vole leaves out points and lines. `play:` of `Vole.World` plays the clips.
   """
+  # The movement for the shaders. A word is 32 bits, and a number in capitals is a whole one. All words that lead to others are checked, so a shader that keeps to the counts stays in the buffer.
+  #
+  # - `move.nodes`, `{first, count}`: 16 words for each node, parents before children. PARENT (0xFFFFFFFF for none), KIND, WEIGHTS, COUNT of weights, then 12 floats.
+  #   With the kind 0 they are place (3), turn (4, length 1, `w` last), scale (3) and two of 0. With the kind 1 they are a matrix as `matrix` of a part, and no clip moves that node
+  # - `move.weights`, `{first, count}`: the weights at rest of all targets, a float for each. WEIGHTS of a node and `weights` of `targets` count from here
+  # - `move.joints`, `{first, count}`: 2 words for each joint of all skins, its NODE and the first WORD of its matrix from the corners to the joint (12 floats, three rows). `skin.joints` counts from here, and `skin.count` is for the skin
+  # - `move.clips`, name => `{first, count}`: 8 words for each channel, sorted by the node. NODE, WAY (0 place, 1 turn, 2 scale, 3 weights), KIND (0 linear, 1 step, 2 cubic spline),
+  #   KEYS (1 or more), first WORD of the times, first WORD of the values, SIZE of a value (3, 4, 3, or the count of weights), 0
+  # - times: a float for each key, rising from 0 or more, at most 1.0e9. The last one can be 0. Values: SIZE floats for each key. A cubic spline has three times SIZE: the tangent before the key, the value, the tangent after it.
+  #   Turns have the length 1. Those of a spline have a length over 0, but between two keys it can be 0
+  # - `skin.first`: 6 words for each of the `sets` (1 or 2) of a corner, then the next corner. Four JOINTS with 16 bits, the first one low, each under `skin.count`. Then four floats. All weights of a corner add up to 1
+  # - `targets.first`: 3 words for each target, the first WORDS of what it adds to the places, normals and tangents of the corners, 3 floats each, or 0xFFFFFFFF
   alias Vole.{Card, Gltf, Options}
-  defstruct [:buffer, :box, :parts, images: []]
+  defstruct [:buffer, :box, :parts, :move, images: [], clips: %{}]
 
   @doc """
   Reads a model, `{:ok, model}` or `{:error, text}`.
 
   The file can come from a stranger. A `.gltf` can only name files below its own folder.
-  `max_bytes:` is the most memory for the bytes of the file and of the model together, with the pixels of its images (1 GB). To unpack the images it takes up to four times as much for a moment, and many large ones can take minutes. `owner:` is the process that the model goes with (the caller).
+  `max_bytes:` is the most memory for the bytes of the file and of the model together, with the pixels of its images and one copy of the corners that move (1 GB). To unpack the images it takes up to four times as much for a moment, and many large ones can take minutes. `owner:` is the process that the model goes with (the caller).
   To give it back early, call `free/1`. After a lost card Vole reads the files again, so leave them where they are.
   """
   def load(path, opts \\ []) do
@@ -38,9 +56,9 @@ defmodule Vole.Model do
     is_binary(path) || raise ArgumentError, "a model is the path of its file as text, and not #{inspect(path, limit: 5)}"
     max = o[:max_bytes]
     is_integer(max) and max > 0 || raise ArgumentError, "max_bytes: is a number of bytes over 0, and not #{inspect(max, limit: 5)}"
-    with {:ok, %{bytes: bytes, box: box, parts: parts, images: images}} <- Gltf.read(path, max), {:ok, buffer} <- buffer(path, max, bytes, places(parts), o[:owner]) do
+    with {:ok, %{bytes: bytes, box: box, parts: parts, images: images} = read} <- Gltf.read(path, max), {:ok, buffer} <- buffer(path, max, bytes, places(read), o[:owner]) do
       case images(images, o[:owner]) do
-        {:ok, images} -> {:ok, %__MODULE__{buffer: buffer, box: box, parts: Enum.map(parts, &with_images(&1, images)), images: Map.values(images)}}
+        {:ok, images} -> {:ok, %__MODULE__{buffer: buffer, box: box, parts: Enum.map(parts, &with_images(&1, images)), images: Map.values(images), clips: read.clips, move: read.move}}
         error -> Card.free(buffer); error
       end
     end
@@ -111,9 +129,9 @@ defmodule Vole.Model do
   # The program has the places of the parts. In other bytes they could lead a shader behind the end.
   defp again(path, max, places) do
     case Gltf.read(path, max, images: false) do
-      {:ok, %{bytes: bytes, parts: parts}} -> if(places(parts) == places, do: bytes, else: raise("the model #{path} has other parts now"))
+      {:ok, %{bytes: bytes} = read} -> if(places(read) == places, do: bytes, else: raise("the model #{path} has other parts now"))
       {:error, text} -> raise text
     end
   end
-  defp places(parts), do: Enum.map(parts, &Map.take(&1, [:first, :count, :places, :normals, :colors, :uv0, :uv1, :tangents, :moves]))
+  defp places(%{parts: parts, move: move, clips: clips}), do: {move, clips, Enum.map(parts, &Map.take(&1, [:first, :count, :places, :normals, :colors, :uv0, :uv1, :tangents, :moves, :corners, :node, :skin, :targets]))}
 end

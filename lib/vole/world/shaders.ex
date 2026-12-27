@@ -5,55 +5,91 @@ defmodule Vole.World.Shaders do
   use Vole.Shader
 
   @none 0xFFFFFFFF
-  # The size of `Head` in `vec4`. The rows of the parts come after it.
-  @head 8
-
   # `right`, `up` and `back` are the axes of the camera. `lens` makes the depth and the divisor from the distance: `z * x + y` and `z * z + w`. `toward` goes to the sun.
-  defgpustruct Head, right: vec3, scale: f32, up: vec3, neutral: u32, back: vec3, eye: vec3, lens: vec4, toward: vec3, sun: vec3, high: vec3, low: vec3, spare: vec2
+  # `now` is `Vole.now/0` with 64 bits, the low ones first, for `Vole.World.MoveShaders`.
+  # The shadows end at the distance `shadow.x` and get weaker before it by `shadow.y` for each meter. Both are 0 without shadows.
+  # With shadows, four views of the sun stand after the one of the camera, from near to far. They are flat, `back` goes to the sun, and `image` with `sampler` has the depth of what they see: 0 is near the sun.
+  # There `shadow.x` is the size of a pixel in meters, and `shadow.y` a small step to the sun.
+  defgpustruct Head, right: vec3, scale: f32, up: vec3, neutral: u32, back: vec3, eye: vec3, lens: vec4, toward: vec3, sun: vec3, high: vec3, low: vec3, now: uvec2, shadow: vec2, image: texture2d, sampler: sampler
   # `set` is 0 or 1 for `uv0` or `uv1`, and `@none` when the material has no such texture.
   defgpustruct Texture, image: texture2d, sampler: sampler, set: u32
-  # `floats` and `words` are the buffer of the model, `head` and `rows` the values of `live:`. `places` to `moves` are first words, see `Vole.Model`. `bend` is the scale of the normal texture.
+  # `floats` and `words` are the buffer of the model, `head` the values of `live:`. `rows` has the matrix of the part from `row` on, in `live:` or in a pose.
+  # `places` to `moves` are first words, see `Vole.Model`. Those of the places, normals and tangents count in `corners`: the buffer of the model, or the one with the moved corners. `bend` is the scale of the normal texture.
+  # A draw has one part of many things: the matrix of the next one is `next_row` steps of 16 bytes after `row`, and its places, normals and tangents are `next_corners` floats after those of this one, or 0 when all have the same.
   # `sides` is 0 for a part that shows its front, 1 for one that shows both sides, and 2 for the draw of the back sides alone. What has less alpha than `cutoff` goes away, and nothing has less than 0.
-  defgpustruct Push, floats: address(f32), words: address(u32), head: address(Head), rows: address(vec4), size: vec2, part: u32, places: u32, normals: u32, colors: u32,
-    mirrored: u32, sides: u32, color: vec4, emissive: vec3, metallic: f32, roughness: f32, unlit: u32, cutoff: f32,
-    uv0: u32, uv1: u32, tangents: u32, moves: u32, bend: f32, shade: f32, color_map: Texture, metal_map: Texture, normal_map: Texture, shade_map: Texture, glow_map: Texture
-  # `q` is the place from the eye. `uvs` has both places in the textures, and `tangent` the side of the third direction in `w`.
-  defgpustruct Corner, position: vec4, q: vec3, normal: vec3, color: vec4, uvs: vec4, tangent: vec4
+  # `many` is for one model at many places, see `Vole.World.CullShaders`: from `first` on, `places_of` has the number of the place of each instance, and `live` has the matrix of the group from `group` on.
+  # `view` is the number of the view in `head`: 0 is the camera.
+  defgpustruct Many, places: address(vec4), places_of: address(u32), live: address(vec4), first: u32, group: u32
+  defgpustruct Push, floats: address(f32), words: address(u32), head: address(Head), rows: address(vec4), corners: address(f32), size: vec2, row: u32, places: u32, normals: u32, colors: u32,
+    mirrored: u32, sides: u32, color: vec4, emissive: vec3, metallic: f32, roughness: f32, unlit: u32, cutoff: f32, next_row: u32, next_corners: u32,
+    uv0: u32, uv1: u32, tangents: u32, moves: u32, bend: f32, shade: f32, color_map: Texture, metal_map: Texture, normal_map: Texture, shade_map: Texture, glow_map: Texture, many: Many, view: u32
+  # `q` is the place from the eye. `uvs` has both places in the textures, and `tangent` the side of the third direction in `w`. `mirrored` is that of `Push`, or of one of many places.
+  # `height` is the one of the plane that touches the surface at the corner, along `normal`.
+  defgpustruct Corner, position: vec4, q: vec3, normal: vec3, color: vec4, uvs: vec4, tangent: vec4, mirrored: u32, height: f32
 
   defshader :vertex, corner(p :: push(Push)) do
-    i = vertex_index()
-    h = p.head[0]
-    first = @head + 3 * p.part
-    {a, b, c} = {p.rows[first], p.rows[first + 1], p.rows[first + 2]}
-    at = vec4(p.floats[p.places + 3 * i], p.floats[p.places + 3 * i + 1], p.floats[p.places + 3 * i + 2], 1)
-    q = vec3(dot(a, at), dot(b, at), dot(c, at)) - h.eye
+    row = p.row + p.next_row * instance_index()
+    stand(p, vertex_index(), p.next_corners * instance_index(), p.rows[row], p.rows[row + 1], p.rows[row + 2], p.mirrored)
+  end
+
+  @doc "The corner `i` with the three rows of its matrix. Its place, normal and tangent are `skip` floats further on."
+  defgpu stand(p :: Push, i :: u32, skip :: u32, a :: vec4, b :: vec4, c :: vec4, mirrored :: u32) do
+    q = placed(p, i, skip, a, b, c)
+    normal = normal(p, p.normals + skip + 3 * i, a.xyz, b.xyz, c.xyz, mirrored)
+    %Corner{position: spot(p, q), q: q, normal: normal, color: color(p, i),
+      uvs: vec4(uv(p, p.uv0 + 2 * i, p.uv0), uv(p, p.uv1 + 2 * i, p.uv1)), tangent: tangent(p, p.tangents + skip + 4 * i, a.xyz, b.xyz, c.xyz, mirrored), mirrored: mirrored, height: dot(normal, q)}
+  end
+  # The place of a corner from the eye, and where the view shows that place.
+  defgpup placed(p :: Push, i :: u32, skip :: u32, a :: vec4, b :: vec4, c :: vec4) do
+    from = p.places + skip + 3 * i
+    at = vec4(p.corners[from], p.corners[from + 1], p.corners[from + 2], 1)
+    vec3(dot(a, at), dot(b, at), dot(c, at)) - p.head[p.view].eye
+  end
+  defgpup spot(p :: Push, q :: vec3) do
+    h = p.head[p.view]
     {x, y, z} = {dot(h.right, q), dot(h.up, q), dot(h.back, q)}
     flat = vec2(x, -y) * h.scale * min(p.size.x, p.size.y) / p.size
-    %Corner{position: vec4(flat, z * h.lens.x + h.lens.y, z * h.lens.z + h.lens.w), q: q, normal: normal(p, i, a.xyz, b.xyz, c.xyz), color: color(p, i),
-      uvs: vec4(uv(p, p.uv0 + 2 * i, p.uv0), uv(p, p.uv1 + 2 * i, p.uv1)), tangent: tangent(p, p.tangents + 4 * i, a.xyz, b.xyz, c.xyz)}
+    vec4(flat, z * h.lens.x + h.lens.y, z * h.lens.z + h.lens.w)
   end
+
+  # What throws a shadow, in a view of the sun. A part with holes also needs its colors and `holes`.
+  defshader :vertex, cast(p :: push(Push)) do
+    row = p.row + p.next_row * instance_index()
+    thrown(p, vertex_index(), p.next_corners * instance_index(), p.rows[row], p.rows[row + 1], p.rows[row + 2])
+  end
+  defshader :vertex, cast_holes(p :: push(Push)) do
+    row = p.row + p.next_row * instance_index()
+    kept(stand(p, vertex_index(), p.next_corners * instance_index(), p.rows[row], p.rows[row + 1], p.rows[row + 2], p.mirrored))
+  end
+  defshader :fragment, holes(at :: Corner, p :: push(Push)) do
+    if base(at, p).w < p.cutoff, do: discard()
+  end
+  # What is out of the depth of the view, for example because a clip moved it out of the box of the world, stays at its nearest or farthest end and still throws its shadow.
+  defgpu thrown(p :: Push, i :: u32, skip :: u32, a :: vec4, b :: vec4, c :: vec4), do: inside(spot(p, placed(p, i, skip, a, b, c)))
+  defgpu kept(at :: Corner), do: %{at | position: inside(at.position)}
+  defgpup inside(at :: vec4), do: vec4(at.xy, saturate(at.z), at.w)
   defgpup uv(p :: Push, at :: u32, first :: u32), do: if(first == @none, do: vec2(0), else: vec2(p.floats[at], p.floats[at + 1]))
 
   # A tangent lies in the surface, so the matrix turns it as a place. In a mirror the third direction goes to the other side.
-  defgpup tangent(p :: Push, at :: u32, a :: vec3, b :: vec3, c :: vec3) do
+  defgpup tangent(p :: Push, at :: u32, a :: vec3, b :: vec3, c :: vec3, mirrored :: u32) do
     if p.tangents == @none do
       vec4(0)
     else
-      t = way(vec3(p.floats[at], p.floats[at + 1], p.floats[at + 2]), vec3(0))
+      t = way(vec3(p.corners[at], p.corners[at + 1], p.corners[at + 2]), vec3(0))
       k = max(max(large(a), large(b)), max(large(c), 1.0e-30))
-      vec4(way(vec3(dot(a / k, t), dot(b / k, t), dot(c / k, t)), vec3(0)), if((p.floats[at + 3] < 0) != (p.mirrored == 1), do: -1.0, else: 1.0))
+      vec4(way(vec3(dot(a / k, t), dot(b / k, t), dot(c / k, t)), vec3(0)), if((p.corners[at + 3] < 0) != (mirrored == 1), do: -1.0, else: 1.0))
     end
   end
 
   # The cofactors turn a normal as the inverse of the matrix does, and they divide by nothing. 0 is no normal.
-  defgpup normal(p :: Push, i :: u32, a :: vec3, b :: vec3, c :: vec3) do
+  defgpup normal(p :: Push, at :: u32, a :: vec3, b :: vec3, c :: vec3, mirrored :: u32) do
     if p.normals == @none do
       vec3(0)
     else
-      n = way(vec3(p.floats[p.normals + 3 * i], p.floats[p.normals + 3 * i + 1], p.floats[p.normals + 3 * i + 2]), vec3(0))
+      n = way(vec3(p.corners[at], p.corners[at + 1], p.corners[at + 2]), vec3(0))
       k = max(max(large(a), large(b)), max(large(c), 1.0e-30))
       turned = way(vec3(dot(cross(b / k, c / k), n), dot(cross(c / k, a / k), n), dot(cross(a / k, b / k), n)), vec3(0))
-      if p.mirrored == 1, do: -turned, else: turned
+      if mirrored == 1, do: -turned, else: turned
     end
   end
   defgpup color(p :: Push, i :: u32) do
@@ -65,7 +101,7 @@ defmodule Vole.World.Shaders do
   # For a draw with `cull: :none`, and for one with a cutoff. The front of a mirrored part goes clockwise.
   defshader :fragment, paint_sides(at :: Corner, p :: push(Push)) do
     slope = slope(at.q)
-    front = front_facing() != (p.mirrored == 1)
+    front = front_facing() != (at.mirrored == 1)
     base = base(at, p)
     if (not front and p.sides == 0) or base.w < p.cutoff, do: discard()
     vec4(seen(at, p, slope, if(front, do: 1.0, else: -1.0), base.xyz), 1)
@@ -74,7 +110,7 @@ defmodule Vole.World.Shaders do
   # For a clear part, with `blend: :alpha`.
   defshader :fragment, paint_clear(at :: Corner, p :: push(Push)) do
     slope = slope(at.q)
-    front = front_facing() != (p.mirrored == 1)
+    front = front_facing() != (at.mirrored == 1)
     base = base(at, p)
     if (not front and p.sides == 0) or (front and p.sides == 2), do: discard()
     vec4(seen(at, p, slope, if(front, do: 1.0, else: -1.0), base.xyz) * base.w, base.w)
@@ -93,13 +129,40 @@ defmodule Vole.World.Shaders do
     v = if h.lens.z == 0, do: h.back, else: way(-at.q, h.back)
     metal = texel(p, 1, p.metal_map, at.uvs)
     shade = 1 + p.shade * (texel(p, 3, p.shade_map, at.uvs).x - 1)
-    light = lit(n, v, base, p.metallic * metal.z, p.roughness * metal.y, shade, h) + p.emissive * texel(p, 4, p.glow_map, at.uvs).xyz
+    from_sun = if h.shadow.y > 0 and dot(n, h.toward) > 0, do: reached(at, p, slope, side), else: 1.0
+    light = lit(n, v, base, p.metallic * metal.z, p.roughness * metal.y, shade, from_sun, h) + p.emissive * texel(p, 4, p.glow_map, at.uvs).xyz
     curve(if(h.neutral == 1, do: neutral(light), else: light))
   end
 
+  # The part of the sun that reaches a place, from 0 to 1. The first view that has the place counts, and near its edge it goes softly over to the next one.
+  defgpup reached(at :: Corner, p :: Push, slope :: vec3, side :: f32) do
+    h = p.head[0]
+    # A ball of flat triangles hides its own edge from the sun where `normal` still faces it. So the place goes up there, as high as the planes that touch the ball at the corners.
+    round = way(at.normal, vec3(0)) * side * max(side * (at.height - dot(at.normal, at.q)), 0) * saturate(1 - 5 * dot(slope, h.toward))
+    sum = for i <- 1..4, reduce: vec2(0) do
+      sum ->
+        s = p.head[i]
+        # The shader looks at up to two pixels on each side. So far over a flat surface, none of them has a depth of this surface that is nearer to the sun.
+        up = 2 * s.shadow.x * (abs(dot(s.right, slope)) + abs(dot(s.up, slope)))
+        q = at.q + (h.eye - s.eye) + round + slope * up + h.toward * s.shadow.y
+        {x, y, pixel} = {dot(s.right, q) * s.scale, dot(s.up, q) * s.scale, s.shadow.x * s.scale}
+        weight = (1 - sum.y) * saturate(8 * (1 - 2 * pixel - max(abs(x), abs(y))))
+        if weight > 0, do: sum + weight * vec2(nine(s, vec2(x, -y) * 0.5 + 0.5, pixel * 0.5, saturate(dot(s.back, q) * s.lens.x + s.lens.y)), 1), else: sum
+    end
+    far = if h.lens.z == 0, do: -dot(h.back, at.q), else: length(at.q)
+    if sum.y > 0, do: mix(1.0, sum.x / sum.y, saturate((h.shadow.x - far) * h.shadow.y)), else: 1.0
+  end
+  # The mean of nine places, one pixel from each other. The sampler compares the four pixels around each one.
+  defgpup nine(s :: Head, uv :: vec2, pixel :: f32, depth :: f32) do
+    all = for i <- 0..8, reduce: 0.0 do
+      all -> all + sample(s.image, s.sampler, uv + pixel * vec2(f32(rem(i, 3)) - 1, f32(div(i, 3)) - 1), level: 0, compare: depth)
+    end
+    all / 9
+  end
+
   # `i` is the number of the texture in the order of `moves`.
-  defgpup texel(p :: Push, i :: u32, t :: Texture, uvs :: vec4), do: if(t.set == @none, do: vec4(1), else: sample(t.image, t.sampler, spot(p, i, t, uvs)))
-  defgpup spot(p :: Push, i :: u32, t :: Texture, uvs :: vec4) do
+  defgpup texel(p :: Push, i :: u32, t :: Texture, uvs :: vec4), do: if(t.set == @none, do: vec4(1), else: sample(t.image, t.sampler, moved(p, i, t, uvs)))
+  defgpup moved(p :: Push, i :: u32, t :: Texture, uvs :: vec4) do
     uv = if t.set == 1, do: uvs.zw, else: uvs.xy
     at = p.moves + 6 * i
     if p.moves == @none, do: uv, else: vec2(p.floats[at], p.floats[at + 3]) * uv.x + vec2(p.floats[at + 1], p.floats[at + 4]) * uv.y + vec2(p.floats[at + 2], p.floats[at + 5])
@@ -107,7 +170,7 @@ defmodule Vole.World.Shaders do
 
   # The normal of the texture on the front of the surface, whose own normal is `n`. The green of the texture goes up in the image, against `v`.
   defgpup bent(at :: Corner, p :: Push, n :: vec3, side :: f32) do
-    t = if p.tangents == @none, do: found(at.q, spot(p, 2, p.normal_map, at.uvs), n, side), else: at.tangent
+    t = if p.tangents == @none, do: found(at.q, moved(p, 2, p.normal_map, at.uvs), n, side), else: at.tangent
     m = texel(p, 2, p.normal_map, at.uvs).xyz * 2 - 1
     way((t.xyz * m.x + cross(n, t.xyz) * t.w * m.y) * p.bend + n * m.z, n)
   end
@@ -120,14 +183,14 @@ defmodule Vole.World.Shaders do
     vec4(way(t - n * dot(n, t), vec3(0)), turned * side)
   end
 
-  @doc "The light from a place with the normal `n` to `v`. `shade` is the part of the sky that reaches it."
-  defgpu lit(n :: vec3, v :: vec3, base :: vec3, metallic :: f32, roughness :: f32, shade :: f32, h :: Head) do
+  @doc "The light from a place with the normal `n` to `v`. `shade` is the part of the sky that reaches it, and `from_sun` that of the sun."
+  defgpu lit(n :: vec3, v :: vec3, base :: vec3, metallic :: f32, roughness :: f32, shade :: f32, from_sun :: f32, h :: Head) do
     # With 0 the sun is a point that no pixel meets, and the formula divides by 0.
     a = max(roughness ** 2, 0.002)
     away = way(mix(reflect(-v, n), n, a), n)
     from_sky = shade * base * mix(sky(h, n), sky(h, away), metallic)
     if dot(n, h.toward) > 0 do
-      from_sky + sun(n, v, h.toward, base, metallic, a * a) * dot(n, h.toward) * h.sun
+      from_sky + sun(n, v, h.toward, base, metallic, a * a) * dot(n, h.toward) * h.sun * from_sun
     else
       from_sky
     end
@@ -168,6 +231,8 @@ defmodule Vole.World.Shaders do
     k = large(v)
     if endless(v.x) or endless(v.y) or endless(v.z) or k < 1.0e-30 or k > 1.0e37, do: other, else: normalize(v / k)
   end
-  defgpup endless(x :: f32), do: (bitcast(x, u32) &&& 0x7F800000) == 0x7F800000
-  defgpup large(v :: vec3), do: max(abs(v.x), max(abs(v.y), abs(v.z)))
+  @doc "Is it endless, or no number?"
+  defgpu endless(x :: f32), do: (bitcast(x, u32) &&& 0x7F800000) == 0x7F800000
+  @doc "The largest number of a vector, with no sign."
+  defgpu large(v :: vec3), do: max(abs(v.x), max(abs(v.y), abs(v.z)))
 end

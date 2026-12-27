@@ -45,7 +45,8 @@ defmodule Vole.FieldTest do
   defmodule Slow do
     def new(text), do: %{text: text, a: 0, c: 0, done: [], again: [], open: nil, draft: nil}
     defp borders(text), do: Enum.scan([0 | String.graphemes(text)], &(byte_size(&1) + &2))
-    def before(m), do: m.text |> borders() |> Enum.filter(&(&1 < m.c)) |> List.last(0)
+    # A joiner has a key of its own, so it goes alone. The random steps can leave one behind the half of an emoji.
+    def before(m), do: if(String.ends_with?(binary_part(m.text, 0, m.c), "\u200D"), do: m.c - 3, else: m.text |> borders() |> Enum.filter(&(&1 < m.c)) |> List.last(0))
     def later(m), do: m.text |> borders() |> Enum.find(m.c, &(&1 > m.c))
     def snap(m, at), do: m.text |> borders() |> Enum.filter(&(&1 <= at)) |> List.last()
     def move(m, to, shift), do: %{m | c: to, a: if(shift, do: m.a, else: to), open: nil}

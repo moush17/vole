@@ -158,7 +158,7 @@ defmodule WorldTest do
     # Inside of a box with two sides, the back wall has its light from the side of the viewer: the normals of the file point away.
     room = model("room", &Gltf.box/1, %{pbrMetallicRoughness: %{baseColorFactor: [0.5, 0.25, 0.8, 1], metallicFactor: 0}, doubleSided: true})
     inside = %{from: {0, 0, 0.5}, to: {0, 0, 0}, angle: 0.5}
-    for more <- [[], [matrix: mirror]], do: near(middle(picture([{:model, room, more}, @side], camera: inside)), {154, 113, 191})
+    for more <- [[], [matrix: mirror]], do: near(middle(picture([{:model, room, more}, Tuple.insert_at(@side, 2, shadow: false)], camera: inside)), {154, 113, 191})
     close()
   end
 
@@ -253,10 +253,10 @@ defmodule WorldTest do
   test "each mistake has a sentence" do
     red = glow("red", &Gltf.box/1, [1, 0, 0])
     for {things, opts, text} <- [
-      {[{:sky, 1}], [], ~r/a world has \{:model, model\}.*\{:sun, direction, options\} now, and not \{:sky, 1\}/},
-      {[{:many, red, []}], [], ~r/a world has/},
-      {[{:model, red, play: "Run"}], [], ~r/unknown keys \[:play\], the allowed keys are: \[:at, :turn, :scale, :matrix\]/},
-      {[{:sun, {0, -1, 0}, shadow: true}], [], ~r/unknown keys \[:shadow\].*\[:light, :color\]/},
+      {[{:sky, 1}], [], ~r/a world has \{:model, model\}.*\{:sun, direction\} now,.* and not \{:sky, 1\}/},
+      {[{:model, red, clip: "Run"}], [], ~r/unknown keys \[:clip\], the allowed keys are: \[:at, :turn, :scale, :matrix, :play\]/},
+      {[{:model, red, play: "Run"}], [], ~r/this model has no clip "Run". It has no clips/},
+      {[{:sun, {0, -1, 0}, glow: true}], [], ~r/unknown keys \[:glow\].*\[:light, :color, :shadow\]/},
       {[{:model, "helmet.glb"}], [], ~r/Vole.Model.load/},
       {[{:sun, {0, 0, 0}}], [], ~r/has a length/},
       {[@side, @side], [], ~r/one sun/},
@@ -275,7 +275,8 @@ defmodule WorldTest do
     end
     # The most that fits.
     {[{:render, draws, _}], live} = World.passes(List.duplicate({:model, red}, 21_841))
-    assert length(draws) == 21_841 and byte_size(live) <= 1_048_520
+    assert [{:draw, _, _, opts}] = draws
+    assert opts[:instances] == 21_841 and byte_size(live) <= 1_048_520
     close()
   end
 

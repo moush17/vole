@@ -249,6 +249,16 @@ defmodule Vole.CardTest do
     draw.([flat(@left, @blue, first: 3, count: 3)], [])
     assert {at(Card.read(a), {2, 2}), at(Card.read(a), {30, 30})} == {{0, 0, 0, 255}, {0, 0, 255, 255}}
 
+    # A shader writes the command of a draw in the same run: 6 indices from the third one on, or none.
+    commands = Card.buffer(words(List.duplicate(0, 5) ++ [3, 1, 1, 0, 0]))
+    {:draw, vertex, fragment, opts} = flat(@left, @blue, indices: Card.buffer(words([9, 9, 0, 1, 2, 3, 4, 5])))
+    drawn = fn n -> {:render, [{:draw, vertex, fragment, [counts: {commands, n}] ++ Keyword.drop(opts, [:count])}], to: a} end
+    assert Card.run([double(commands, 8), drawn.(1)]) == :ok
+    assert Card.read(commands) == words(List.duplicate(0, 5) ++ [6, 2, 2, 0, 0])
+    assert now.() == [{0, 0, 255, 255}, {0, 0, 0, 255}]
+    assert Card.run([drawn.(0)]) == :ok
+    assert now.() == [{0, 0, 0, 255}, {0, 0, 0, 255}]
+
     # The depth turned around: 1.0 is near, and what stands at 0.0 is as far as nothing.
     for samples <- [1, 4] do
       assert draw.([flat(@left, @red, at: 0.4, depth: :greater), flat(@all, @green, at: 0.2, depth: :greater)], depth: true, clear_depth: 0.0, samples: samples) == [{255, 0, 0, 255}, {0, 255, 0, 255}]
@@ -1000,6 +1010,22 @@ defmodule Vole.CardTest do
     assert %{images: 5_000} = many.(5_000, fn i -> Card.image({64, 64, :binary.copy(<<i::little-32>>, 4096)}) end)
     assert %{images: 0, used: 0, waiting: 0} = stats = Card.stats()
     IO.puts("after them: #{inspect(stats)}")
+    silent()
+  end
+
+  # Each write stops the frames for a moment, because the scene reads the buffer. After the 16 frames of the log the system has no place for more times.
+  @tag skip: !@window, open: [log: 16]
+  test "a log and writes to a buffer of the running scene: the window keeps its swapchain" do
+    b = Card.buffer(<<0::128>>)
+    assert Vole.scene([{:render, [flat(@all, @red)], reads: [b]}]) == :ok
+    log = :sys.get_state(Vole).windows.main.chain.log
+    for i <- 1..60 do
+      assert Card.write(b, <<i::128>>) == :ok
+      last = List.last(Vole.log())
+      until = fn until -> (f = List.last(Vole.log())) && f.id > ((last && last.id) || 0) || (Process.sleep(1); until.(until)) end
+      until.(until)
+    end
+    assert :sys.get_state(Vole).windows.main.chain.log == log
     silent()
   end
 

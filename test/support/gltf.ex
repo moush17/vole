@@ -16,7 +16,7 @@ defmodule Vole.Test.Gltf do
     accessors = for {{type, kind, b, more}, i} <- Enum.with_index(lists), do: Map.merge(%{bufferView: i, componentType: type, type: kind, count: div(byte_size(b), size(type, kind))}, more)
     {Map.merge(%{asset: %{version: "2.0"}, scene: 0, scenes: [%{nodes: [0]}], nodes: [%{mesh: 0}], accessors: accessors, bufferViews: views, buffers: [%{byteLength: byte_size(bytes)}]}, json), bytes}
   end
-  defp size(type, kind), do: %{5120 => 1, 5121 => 1, 5122 => 2, 5123 => 2, 5125 => 4, 5126 => 4}[type] * %{"SCALAR" => 1, "VEC2" => 2, "VEC3" => 3, "VEC4" => 4}[kind]
+  defp size(type, kind), do: %{5120 => 1, 5121 => 1, 5122 => 2, 5123 => 2, 5125 => 4, 5126 => 4}[type] * %{"SCALAR" => 1, "VEC2" => 2, "VEC3" => 3, "VEC4" => 4, "MAT4" => 16}[kind]
 
   @doc "Lists of numbers for `new/2`."
   def points(all), do: {5126, "VEC3", for({x, y, z} <- all, into: <<>>, do: <<x::float-little-32, y::float-little-32, z::float-little-32>>)}
