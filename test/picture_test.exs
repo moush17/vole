@@ -112,6 +112,23 @@ defmodule Vole.PictureTest do
     Supervisor.stop(Demo)
   end
 
+  test "a pipeline of a picture that cannot be made is an error of this call, and a card lost there comes back" do
+    vole = open()
+    # A picture without a window makes its pipelines late. The call of the driver finds something else in place of the pass.
+    broken = fn wrong -> :sys.replace_state(Vole, fn st -> put_in(st.paint.all, for({way, _} <- st.paint.all, do: {way, wrong})) end) end
+    all = :sys.get_state(Vole).paint.all
+    broken.(7)
+    assert_raise BadMapError, fn -> Vole.picture([@line], @size) end
+    :sys.replace_state(Vole, fn st -> put_in(st.paint.all, all) end)
+    pixels = Vole.picture([@line], @size)
+    :sys.replace_state(Vole, fn st -> put_in(st.paint.ways, %{}) end)
+    broken.("A_LOST")
+    assert Vole.picture([@line], @size) == pixels
+    assert_receive {:vole, :new_card}
+    assert GenServer.whereis(Vole) == vole
+    Supervisor.stop(Demo)
+  end
+
   test "a lost card is one loss for all windows, and an order of one window leaves the other one" do
     vole = open()
     :ok = Vole.show([@line])

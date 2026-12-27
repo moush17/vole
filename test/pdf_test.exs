@@ -45,6 +45,37 @@ defmodule PdfTest do
     for wrong <- [[title: <<255>>], [lang: 5], [date: "now"], [color: 1]], do: assert_raise(ArgumentError, fn -> page([], wrong) end)
   end
 
+  # The place and the address of each link, as they stand in the file.
+  defp links(bytes), do: for([_, rect, url] <- Regex.scan(~r|/Subtype /Link /Rect \[([^]]*)\] /Border \[0 0 0\] /A << /S /URI /URI \((.*)\) >> >>|, bytes), do: {rect, url})
+
+  test "a link has its place with y up, and its address stays one address" do
+    square = {:rect, 0, 0, 20, 10, fill: @black}
+    # A turn of a quarter around {50, 40}.
+    turned = [at: {50, 40}, turn: :math.pi() / 2]
+    bad = ~s|https://example.org/a)>>\\(b"c|
+    bytes = page([{:group, [link: bad] ++ turned, [square]}, {:group, [link: {"mailto:a@example.org", {0, 0, 10, 5}}] ++ turned, []}])
+    assert links(bytes) == [{"40 40 50 60", ~S|https://example.org/a\)>>\\\(b"c|}, {"45 50 50 60", "mailto:a@example.org"}]
+    [_, list] = Regex.run(~r|/Annots \[([^]]*)\]|, bytes)
+    assert [a, b] = Regex.scan(~r/(\d+) 0 R/, list, capture: :all_but_first)
+    for [n] <- [a, b], do: assert(bytes =~ "\n#{n} 0 obj\n<< /Type /Annot ")
+    # The items are those without a link.
+    assert open(page([{:group, [link: bad] ++ turned, [square]}])) == open(page([{:group, turned, [square]}]))
+    # It ends at the page, and one beside it, an empty one and one with the width 0 are none. In a group that is a picture of its own, it is on the page too.
+    link = &{:group, [link: &1], [&2]}
+    assert links(page([{:group, [opacity: 0.5], [link.("https://a", {:rect, -5, -5, 20, 20, fill: @black}), link.("https://b", {:rect, 300, 0, 9, 9, fill: @black})]}, {:group, [link: "https://c"], []}, link.({"https://d", {5, 5, 0, 9}}, square)])) == [{"0 85 15 100", "https://a"}]
+    # What a clip cuts away is no place to click, also with a clip around the link, and a clip beside the items leaves none.
+    large = {:rect, -500, -500, 1000, 1000, fill: @black}
+    cut = &{:group, [clip: {:rect, 0, 0, 60, 40}, link: &1, at: &2], [large]}
+    assert links(page([cut.("https://a", {10, 0}), {:group, [clip: {:rect, 10, 10, 20, 20, radius: 10}], [link.("https://b", large)]}, {:group, [clip: {:rect, 0, 0, 9, 9}, link: "https://c"], [{:rect, 20, 0, 9, 9, fill: @black}]}])) ==
+      [{"10 60 70 100", "https://a"}, {"10 70 30 90", "https://b"}]
+    # Each page has its own.
+    pages = Vole.pdf([{[link.("https://a", square)], {200, 100}}, {[square], {200, 100}}, {[link.("https://b", square)], {200, 50}}])
+    assert links(pages) == [{"0 90 20 100", "https://a"}, {"0 40 20 50", "https://b"}]
+    assert length(Regex.scan(~r|/Annots|, pages)) == 2
+    for wrong <- ["javascript:alert(1)", "https://a b"], do: assert_raise(ArgumentError, ~r/URI.encode/, fn -> page([link.(wrong, square)]) end)
+    assert_raise ArgumentError, ~r/another link/, fn -> page([link.("https://a", link.("https://b", square))]) end
+  end
+
   test "an item that a file cannot have raises with its name and the reason" do
     rect = {:rect, 0, 0, 9, 9, fill: @black}
     sweep = {:gradient, {:sweep, {0, 0}, 0}, [{0, @black}, {1, "ffffff"}], []}
@@ -57,6 +88,13 @@ defmodule PdfTest do
     assert_raise ArgumentError, ~r/not an item/, fn -> page([{:square, 1}]) end
     assert_raise ArgumentError, ~r/not a color/, fn -> page([{:rect, 0, 0, 9, 9, fill: "red"}]) end
     for pages <- [[], [{[], {0, 5}}], [{[], {5, 20_000}}], nil], do: assert_raise(ArgumentError, fn -> Vole.pdf(pages) end)
+  end
+
+  test "a gradient in OKLab has few stops, so it can repeat in a file" do
+    fill = fn from, to -> {:gradient, {:line, {0, 0}, {1, 0}}, [{0, from}, {1, to}], extend: :repeat, mix: :oklab} end
+    for {wide, from, to} <- [{300, @black, "ffffff"}, {100, "0000ff", "ffff00"}], do: assert(page([{:rect, 0, 0, wide, 9, fill: fill.(from, to)}]) =~ "/ShadingType 2")
+    svg = Vole.svg([{:rect, 0, 0, 9, 9, fill: fill.("0000ff", "ffff00")}], {10, 10})
+    assert length(String.split(svg, "<stop ")) in 10..34
   end
 
   test "a path that comes too often raises before the memory is full" do

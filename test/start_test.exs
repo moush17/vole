@@ -200,4 +200,70 @@ defmodule Vole.StartTest do
     assert Process.alive?(demo) and Process.whereis(Vole) == nil
     assert {:ok, _} = open(fonts: %{reg: @font})
   end
+
+  # A blur, colors, a blend, light, many curves and a gradient over them need pipelines that no picture had before, and without a window no pipeline is there at the start.
+  test "without a window each first picture waits for its pipelines, and only for these" do
+    dot = {:rect, 16, 16, 32, 32, fill: "ff0000"}
+    swap = [0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0]
+    star = [{:from, {8, 8}} | for(i <- 1..400, do: {:line, {8 + rem(i * 7, 48), 8 + rem(i * 31, 48)}})]
+    gradient = {:gradient, {:line, {0, 0}, {64, 0}}, [{0, "ff0000"}, {1, "ff0000"}], []}
+    ways = [
+      plain: {dot, [:plain], [{32, 32, {0, 0, 255, 255}}, {4, 4, {0, 0, 0, 0}}]},
+      blur: {{:group, [filter: [blur: 4]], [dot]}, [:blur, :layer, :plain], [{32, 32, {0, 0, 255, 255}}, {4, 4, {0, 0, 0, 0}}]},
+      colors: {{:group, [filter: [colors: swap]], [dot]}, [:colors, :layer, :plain], [{32, 32, {255, 0, 0, 255}}]},
+      blend: {[dot, {:group, [blend: :difference], [{:rect, 0, 0, 64, 64, fill: "ffff00"}]}], [:copy, :mix, :plain], [{32, 32, {0, 255, 0, 255}}, {4, 4, {0, 255, 255, 255}}]},
+      behind: {[dot, {:group, [behind: {:blur, 4}], [{:rect, 0, 0, 8, 8, fill: "00ff00"}]}], [:blur, :copy, :layer, :plain], [{32, 32, {0, 0, 255, 255}}, {4, 4, {0, 255, 0, 255}}]},
+      add: {[dot, {:group, [blend: :add], [{:rect, 0, 0, 64, 64, fill: "00ff00"}]}], [:add, :plain], [{32, 32, {0, 255, 255, 255}}]},
+      sum: {{:path, star, fill: "ff0000"}, [:edges, :sum], []},
+      dyed: {{:path, star, fill: gradient}, [:dyed, :edges], []},
+      line: {{:path, star, stroke: {3, "ff0000", []}}, [:line, :sum], []}
+    ]
+    for {name, {items, ways, pixels}} <- ways do
+      demo = supervisor()
+      {:ok, _} = open()
+      made = fn -> Vole |> :sys.get_state() |> Map.fetch!(:paint) |> Map.fetch!(:ways) |> Map.keys() |> Enum.sort() end
+      assert made.() == []
+      first = Vole.picture(List.wrap(items), {64, 64})
+      assert {name, made.()} == {name, ways}
+      for {x, y, want} <- pixels, do: assert {name, x, y, want} == {name, x, y, first |> binary_part((y * 64 + x) * 4, 4) |> :binary.bin_to_list() |> List.to_tuple()}
+      assert first != <<0::size(64 * 64 * 32)>>
+      Supervisor.stop(demo)
+      # The same with `show/2`, and again after a crash, when no picture asks for it.
+      demo = supervisor()
+      {:ok, _} = open()
+      :ok = Vole.show(List.wrap(items))
+      assert {name, {64, 64, Vole.Screen.rgba(first, :bgra8)}} == {name, Vole.read()}
+      crash()
+      assert {name, made.()} == {name, ways}
+      assert {name, {64, 64, Vole.Screen.rgba(first, :bgra8)}} == {name, Vole.read()}
+      Supervisor.stop(demo)
+    end
+  end
+
+  # In a new BEAM, because here all modules are there.
+  test "open/1 loads what the first picture needs" do
+    code = ~S"""
+    [font, layer] = System.argv()
+    {:ok, _} = Supervisor.start_link([], strategy: :one_for_one, name: Demo)
+    {:ok, vole} = Vole.open(supervisor: Demo, window: false, fonts: %{reg: font}, layer: layer == "1")
+    :erlang.trace_pattern({:code, :ensure_loaded, 1}, true, [:local])
+    :erlang.trace(:processes, true, [:call])
+    task = Task.async(fn ->
+      image = Vole.Card.image({2, 2, String.duplicate(<<0, 0, 255, 255>>, 4)})
+      Vole.picture([{:rect, 5, 5, 90, 90, fill: "ffffff", shadow: [{{0, 3}, 6, "2b2118"}]}, {:text, 10, 30, 20, "000000", "Hello", []}, {:layout, 10, 80, Vole.Text.layout("Two words", size: 10), "000000", []},
+        {:path, [from: {10, 50}, line: {60, 50}, line: {30, 80}, close: true], fill: "ff0000", stroke: {2, "0000ff"}}, {:image, 70, 70, 9, 9, image, []}], {100, 100})
+    end)
+    40_000 = byte_size(Task.await(task))
+    :erlang.trace(:processes, false, [:call])
+    loads = fn loads, all -> receive do {:trace, pid, :call, {_, _, [m]}} -> loads.(loads, [{pid, m} | all]) after 100 -> all end end
+    all = loads.(loads, [])
+    # The trace works, because a task needs modules of Elixir.
+    IO.puts(inspect({all != [], for({pid, m} <- all, pid in [vole, task.pid], String.starts_with?(to_string(m), "Elixir.Vole"), uniq: true, do: m)}, limit: :infinity))
+    """
+    # A file, because `elixir.bat` takes no code with quotes and more than one line.
+    file = Vole.TestSetup.out("first.exs")
+    File.write!(file, code)
+    {out, 0} = System.cmd("elixir", ["-pa", Path.dirname(:code.which(Vole)), file, @font, System.get_env("VOLE_LAYER") || "0"])
+    assert out |> String.split("\n", trim: true) |> List.last() == "{true, []}"
+  end
 end

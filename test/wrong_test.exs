@@ -143,6 +143,7 @@ defmodule Vole.WrongTest do
     gradient = {:gradient, {:line, {0, 0}, {9, 9}}, [{0, "ff0000"}, {1, "00ff0080"}], [extend: :repeat, mix: :linear] ++ place}
     vector = [
       {:rect, 1, 1, 20, 20, [fill: gradient, stroke: {2, "2b2118", join: :round, cap: :round, miter: 4, dash: [2, 1], offset: 1}, radius: 3] ++ place},
+      {:rect, 1, 1, 20, 20, fill: "2b2118", radius: {8, 0, 3, 5}},
       {:circle, 9, 9, 4, fill: {:gradient, {:circle, {9, 9}, 4}, [{0, "ff0000"}, {1, "00ff00"}], []}},
       {:ellipse, 9, 9, 4, 5, fill: {:linear, 0.1, 0.2, 0.3, 1}},
       {:line, {0, 0}, {5, 5}, 2, "2b2118"},
@@ -152,11 +153,14 @@ defmodule Vole.WrongTest do
       {:layout, 1, 1, layout, "2b2118", rows: 0..1},
       {:many, {:circle, 0, 0, 2, fill: "2b2118"}, [{1, 1}, {2, 2, 0.5, 1}], scale: 1},
       {:group, [opacity: 0.5, blend: :multiply, clip: {:rect, 0, 0, 9, 9, radius: 2}, mask: [{:rect, 0, 0, 9, 9, fill: "ffffff"}]] ++ place, [{:rect, 0, 0, 9, 9, fill: "2b2118"}]},
+      {:group, [link: "https://elixir-lang.org"], [{:rect, 0, 0, 9, 9, fill: "2b2118"}]},
+      {:group, [link: {"mailto:a@example.org", {0, 0, 9, 9}}], []},
       {:image, 1, 1, 9, 9, image, [part: {0, 0, 1, 1}, filter: :linear, alpha: 0.5] ++ place}
     ]
     items = vector ++ [
       {:rect, 1, 1, 20, 20, fill: "f1ece0", shadow: [{{0, 3}, 3, "422c0e29"}]},
       {:rect, 1, 1, 20, 20, fill: {:image, image, extend: :repeat, filter: :nearest}},
+      {:image, 1, 1, 9, 9, image, filter: :cubic},
       {:rect, 1, 1, 20, 20, fill: {:gradient, {:sweep, {9, 9}, 0}, [{0, "ff0000"}, {1, "00ff00"}], []}},
       {:triangles, [{{0, 0}, "ff0000"}, {{9, 0}, "00ff00"}, {{0, 9}, "0000ff"}], place},
       {:move, {0, 0}, Vole.now(), 200, [{:circle, 9, 9, 2, fill: "2b2118"}]},
@@ -165,6 +169,7 @@ defmodule Vole.WrongTest do
       {:wave, 1, 1, 20, "2b2118", height: 6, length: 26, width: 2},
       {:many, {:image, 0, 0, 2, 2, image, []}, [{1, 1, 0, 1, {0, 0, 1, 1}, "ffffff80"}], own: true},
       {:many, {:circle, 0, 0, 2, fill: "2b2118"}, {buffer, 0, 2}, []},
+      {:group, [clip: {:rect, 0, 0, 9, 9, radius: {4, 0, 2, 1}}], [{:rect, 0, 0, 9, 9, fill: "2b2118"}]},
       {:group, [clip: {:path, path, rule: :nonzero}], [{:rect, 0, 0, 9, 9, fill: "2b2118"}]},
       {:group, [filter: [{:shader, Vole.WrongShader.same(), [1, 2]}]], [{:rect, 0, 0, 9, 9, fill: "2b2118"}]},
       {:group, [matrix: {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}], [{:rect, 0, 0, 9, 9, fill: "2b2118"}]},

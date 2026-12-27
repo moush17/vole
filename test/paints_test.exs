@@ -71,12 +71,58 @@ defmodule PaintsTest do
     assert ways([{:rect, 0, 0, 9, 9, fill: grad([{0.5, "ff0000"}])}]) == [:plain]
   end
 
+  test "OKLab has white at 1, and the way there and back keeps each color" do
+    {l, a, b} = Vole.Paints.lab({1, 1, 1, 1})
+    for {x, y} <- [{l, 1}, {a, 0}, {b, 0}], do: assert_in_delta(x, y, 1.0e-4)
+    for r <- 0..255//15, g <- 0..255//15, b <- 0..255//15 do
+      {x, y, z} = {r / 255, g / 255, b / 255, 1} |> Vole.Paints.lab() |> Vole.Paints.unlab()
+      assert Enum.max([abs(x * 255 - r), abs(y * 255 - g), abs(z * 255 - b)]) < 1
+    end
+  end
+
+  test "mix: :oklab gets stops where the colors bend, and none at a sharp border" do
+    count = fn stops -> div(byte_size(Drawing.make([{:rect, 0, 0, 9, 9, fill: grad(@line, stops, mix: :oklab)}]).stops), 32) end
+    assert count.([{0, "808080"}, {1, "909090"}]) == 2
+    assert count.([{0, "ff0000"}, {0.5, "ff0000"}, {0.5, "0000ff"}, {1, "0000ff"}]) == 4
+    assert count.([{0, "0000ff"}, {1, "ffff00"}]) in 9..33
+    assert count.(for(i <- 0..255, do: {i / 255, if(rem(i, 2) == 0, do: "0000ff", else: "ffff00")})) == 256
+    assert count.(for(i <- 0..20, do: {i / 20, if(rem(i, 2) == 0, do: "0000ff", else: "ffff00")})) in 100..256
+    # The weight of letters comes from the stops of the caller.
+    mean = fn mix -> Vole.Paints.new(grad(@line, [{0, "000000"}, {1, "ffffff"}], mix: mix)).mean end
+    assert mean.(:oklab) == mean.(:srgb)
+    huge = {:srgb, 1.0e200, 0, 0, 1}
+    <<_::binary-12, alpha::float-little-32, _::binary>> = Drawing.make([{:rect, 0, 0, 9, 9, fill: grad(@line, [{0, "0000ff80"}, {1, "ffff0080"}], mix: :oklab)}]).stops |> binary_part(32, 32)
+    assert_in_delta alpha, 128 / 255, 0.001
+    assert_raise ArgumentError, fn -> count.([{0, huge}, {1, "ffffff"}]) end
+  end
+
+  @tag skip: @skip
+  test "mix: :oklab has at most 256 stops, also with equal colors that OKLab does not give back" do
+    stops = for i <- 0..99, do: {i / 99, {:srgb, 200, 0, 0, 1}}
+    assert byte_size(Drawing.make([{:rect, 0, 0, 9, 9, fill: grad(@line, stops, mix: :oklab)}]).stops) <= 256 * 32
+  end
+
+  test "mix: :oklab shows the colors of the formula" do
+    for {from, to} <- [{"ffffff", "000000"}, {"0000ff", "ffff00"}, {"ff0000", "00ff00"}] do
+      paint = grad({:line, {0, 0}, {200, 0}}, [{0, from}, {1, to}], mix: :oklab)
+      row = [{:rect, 0, 0, 200, 160, fill: paint}] |> pixels() |> Enum.slice(80 * 200, 200)
+      [a, b] = for c <- [from, to], do: Vole.Paints.lab(Drawing.color(c))
+      assert Enum.all?(row, &(elem(&1, 3) == 255))
+      for {{r, g, b_, _}, x} <- Enum.with_index(row) do
+        t = (x + 0.5) / 200
+        want = Vole.Paints.unlab(List.to_tuple(for i <- 0..2, do: elem(a, i) + (elem(b, i) - elem(a, i)) * t))
+        for {got, i} <- Enum.with_index([r, g, b_]), do: assert(abs(got - min(max(elem(want, i), 0), 1) * 255) <= 2, "#{from} to #{to} at #{x}: #{inspect({r, g, b_})}")
+      end
+      if from == "ffffff", do: for(v <- Tuple.to_list(Enum.at(row, 100)) |> Enum.take(3), do: assert_in_delta(v, 0x63, 2))
+    end
+  end
+
   test "a wrong paint raises in the caller" do
     stops = [{0, "ff0000"}, {1, "0000ff"}]
     many = for i <- 0..256, do: {i / 256, "ff0000"}
     bad = [grad([]), grad(:no), grad(many), grad([{1, "ff0000"}, {0, "0000ff"}]), grad([{0, "ff0000"}, {1.5, "0000ff"}]), grad([{-1, "ff0000"}]), grad([{0, "ff00zz"}]), grad([{0, "ff0000zz"}]), grad(["ff0000"]), grad([{"0", "ff0000"}, {1, "ff0000"}]),
       grad({:circle, {0, 0}, -1}, stops), grad({:circle, {0, 0}, 1.0e30}, stops), grad({:line, {0, 0}, {1.0e300, 0}}, stops), grad({:line, {0, 0}}, stops), grad({:sweep, {0, 0}, nil}, stops), grad(nil, stops),
-      grad(@line, stops, extend: :clamp), grad(@line, stops, mix: :oklab), grad(@line, stops, no: 1), grad(@line, stops, scale: 1.0e300), grad(@line, stops, matrix: {1, 2, 3}), grad(@line, stops, matrix: {1, 0, 0, 1, 0, 0}, turn: 1), {:gradient, @line, stops}, {:gradient}, {:image, 1, []}]
+      grad(@line, stops, extend: :clamp), grad(@line, stops, mix: :lab), grad(@line, stops, no: 1), grad(@line, stops, scale: 1.0e300), grad(@line, stops, matrix: {1, 2, 3}), grad(@line, stops, matrix: {1, 0, 0, 1, 0, 0}, turn: 1), {:gradient, @line, stops}, {:gradient}, {:image, 1, []}]
     for paint <- bad, item <- [{:rect, 0, 0, 9, 9, fill: paint}, {:path, @list, stroke: {2, paint}}, {:line, {0, 0}, {9, 9}, 2, paint}, {:text, 0, 0, 9, paint, "a", [font: Text.font!(@font)]}] do
       assert_raise ArgumentError, fn -> Drawing.make([item]) end
     end

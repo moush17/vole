@@ -14,7 +14,7 @@ defmodule Vole.BuiltTest do
     Mix.shell(Mix.Shell.Process)
     on_exit(fn -> System.put_env(old); Mix.shell(Mix.Shell.IO); File.rm_rf!(tmp) end)
     File.mkdir_p!(tmp)
-    name = "vole-0.1.0-#{Built.system()}.so"
+    name = "vole-0.2.0-#{Built.system()}.so"
     %{tmp: tmp, door: tmp <> "/priv/door.so", name: name, sum: Built.sum(@bytes)}
   end
 
@@ -99,7 +99,7 @@ defmodule Vole.BuiltTest do
     System.put_env("VOLE_BUILD_DOOR", "0")
     File.write!(tmp <> "/src/door.cpp", "int a;\nint c;\n")
     assert Built.find(tmp) == :changed
-    write.("vole-0.1.0-s390x-linux-gnu.so")
+    write.("vole-0.2.0-s390x-linux-gnu.so")
     assert Built.find(tmp) == {Built.system(), :no_door}
   end
 

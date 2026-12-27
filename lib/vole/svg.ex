@@ -84,6 +84,7 @@ defmodule Vole.Svg do
   end
   defp call({:clip, _, _, _, _} = call, st), do: clipped(call, "", st)
   defp call({:group, how, calls}, st), do: picture(how, calls, "", st)
+  defp call({:link, _, _, _} = call, st), do: linked(call, "", st)
   # The numbers of the filter are those of the group, and the calls in it have the numbers of the page.
   defp call({:filter, what, m, calls, _} = call, st) do
     case Pages.own(call) do
@@ -161,20 +162,32 @@ defmodule Vole.Svg do
   # An element with a clip is a picture of its own, so a blend inside of it would find nothing below. So a group with a blend has the clip itself, and a clip around one with a blend is a part of that one.
   defp clipped({:clip, steps, rule, m, calls}, outer, st) do
     {clip, st} = clip(st, steps, rule, m, outer)
+    pieces(calls, clip, st)
+  end
+  defp pieces(calls, clip, st) do
     calls |> Enum.with_index() |> Enum.chunk_by(fn {call, i} -> if(blend?(call), do: i) end) |> Enum.map_reduce(st, fn all, st ->
       case Enum.map(all, &elem(&1, 0)) do
         [{:clip, _, _, _, _} = call] -> if(blend?(call), do: clipped(call, clip, st), else: group(st, clip, [call]))
         [{:group, %{blend: blend} = how, calls}] when blend != :over -> picture(how, calls, clip, st)
+        [{:link, _, _, _} = call] -> if(blend?(call), do: linked(call, clip, st), else: group(st, clip, [call]))
         calls -> group(st, clip, calls)
       end
     end)
   end
   defp blend?({:clip, _, _, _, calls}), do: Enum.any?(calls, &blend?/1)
+  defp blend?({:link, _, _, calls}), do: Enum.any?(calls, &blend?/1)
   defp blend?({:group, how, _}), do: how.blend != :over
   defp blend?(_), do: false
   defp clip(st, steps, rule, m, outer \\ "") do
     {name, st} = define(st, "clipPath", [outer, "><path", path(steps), if(rule == :even_odd, do: ~s( clip-rule="evenodd"), else: ""), matrix(m), "/></clipPath>"])
     {attr("clip-path", url(name)), st}
+  end
+
+  # A link is no picture of its own, so it has no clip, and what is in it has the clip. Letters have gaps, so all of its place takes the click.
+  defp linked({:link, url, steps, calls}, clip, st) do
+    {start, st} = done([~s(<a xlink:href="), text(url), ~s("><path), path(steps), ~s( fill="none" pointer-events="all"), clip, "/>\n"], st)
+    {inner, st} = if(clip == "", do: draw(calls, st), else: pieces(calls, clip, st))
+    {[start, inner, "</a>\n"], st}
   end
 
   # A group with no blend says that it is one, because an opacity of nearly 1 is 1 in the file.

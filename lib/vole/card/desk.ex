@@ -3,6 +3,7 @@ defmodule Vole.Card.Desk do
   # The part of `Vole.Card` that runs in the graphics process. `st` is the state of `Vole`, and `st.card` is this struct.
   #
   # - What each handle means is a row `{{:card, id}, object}` in the table `Vole`, so the calling process can look at it, and a crash of `Vole` does not lose it.
+  #   Its `source` is only true or nil, and `{{:source, id}, source}` has it. A process that looks up a row with many bytes in it cleans its memory each time.
   # - A job is one command list on the queue `uploads`: an upload, a reading or a list of `run/1`. A small process waits for its fence and tells `Vole`. Jobs start in the
   #   order in which they came, at most two at one time. Each begins and ends with a barrier against all others.
   # - `own` has the targets that Vole makes for passes, and `inner` the images of `Vole.Paint`. Both have no rows.
@@ -50,6 +51,7 @@ defmodule Vole.Card.Desk do
   defp row(%{id: id}), do: row(id)
   defp row(id), do: :ets.lookup_element(Vole, {:card, id}, 2)
   defp put(o), do: (:ets.insert(Vole, {{:card, o.id}, o}); o)
+  defp forget(id), do: for(what <- [:source, :card], do: :ets.delete(Vole, {what, id}))
   defp rows, do: Vole |> :ets.match({{:card, :_}, :"$1"}) |> List.flatten() |> Enum.sort_by(& &1.id)
 
   # --- a new device and the end of one ---
@@ -83,7 +85,7 @@ defmodule Vole.Card.Desk do
     kept = for {_, w} <- st.windows, {id, _} <- uses(w), do: id
     held = MapSet.new(kept)
     {rows, gone} = Enum.split_with(rows(), &(&1.gone != true or &1.id in held))
-    for o <- gone, do: :ets.delete(Vole, {:card, o.id})
+    for o <- gone, do: forget(o.id)
     taken = MapSet.new(for %{slot: n} <- rows, do: n)
     top = Enum.max(taken, fn -> -1 end) + 1
     st = put_in(st.card, %{st.card | slot: top, slots: Enum.reject(0..(top - 1)//1, &(&1 in taken)), gone: MapSet.new(for %{gone: true} = o <- rows, do: o.id), making: 1})
@@ -111,7 +113,7 @@ defmodule Vole.Card.Desk do
   defp refill_next(st, [o | rest], changed) do
     # A file can have changed since then, and the handle keeps its size.
     work = fn ->
-      case Vole.Card.load(o.source, o.format, o[:multiply], o[:profile]) do
+      case Vole.Card.load(:ets.lookup_element(Vole, {:source, o.id}, 2), o.format, o[:multiply], o[:profile]) do
         {w, h, bytes} when o.ask == {w, h} -> bytes
         bytes when o.kind == :buffer and byte_size(bytes) == o.size -> bytes
         _ -> raise "it has another size now, and it must keep the size that it had at first"
@@ -200,9 +202,11 @@ defmodule Vole.Card.Desk do
     id = System.unique_integer([:positive, :monotonic])
     {slot, st} = if ask.kind == :image, do: slot(st), else: {nil, st}
     handle = if ask.kind == :buffer, do: %Vole.Card.Buffer{id: id, name: ask.name}, else: %Vole.Card.Image{id: id, slot: slot, format: ask.format, name: ask.name}
-    o = Map.merge(ask, %{id: id, handle: handle, owner: ask.owner || pid, gone: :new, changed: false})
+    o = Map.merge(ask, %{source: ask.source && true, id: id, handle: handle, owner: ask.owner || pid, gone: :new, changed: false})
     o = if slot, do: Map.put(o, :slot, slot), else: o
     st = st |> own(o) |> make(o)
+    # After `make/2`, which can raise. Then no object is there whose end would delete this row.
+    if ask.source, do: :ets.insert(Vole, {{:source, id}, ask.source})
     # Its owner can have ended by now.
     ready = fn ->
       with [{_, %{gone: :new} = o}] <- :ets.lookup(Vole, {:card, id}), do: put(%{o | gone: false})
@@ -330,7 +334,7 @@ defmodule Vole.Card.Desk do
   defp destroy(st, id, true) do
     o = st.card.own[id] || st.card.inner[id] || row(id)
     if o.kind == :image, do: Vk.Call.play(image_gone(st.screen.device, o))
-    :ets.delete(Vole, {:card, id})
+    forget(id)
     st = give(st, o.place)
     c = st.card
     %{st | card: %{c | gone: MapSet.delete(c.gone, id), own: Map.delete(c.own, id), inner: Map.delete(c.inner, id), slots: if(o[:slot], do: [o.slot | c.slots], else: c.slots)}}
@@ -699,8 +703,9 @@ defmodule Vole.Card.Desk do
   # --- pipelines ---
 
   @doc "Makes the pipelines that a list still needs, beside `Vole`. `then.(st, :ok | {:error, why})` runs after it, at once when all are there."
-  def pipelines(%{card: %{closing: how}} = st, _, then) when how != false, do: then.(st, {:error, :new_card})
-  def pipelines(st, list, then) do
+  def pipelines(st, list, then, uses \\ nil)
+  def pipelines(%{card: %{closing: how}} = st, _, then, _) when how != false, do: then.(st, {:error, :new_card})
+  def pipelines(st, list, then, uses) do
     {d, c} = {st.screen.device, st.card}
     case Passes.pipelines(list) -- Map.keys(c.pipes) do
       [] -> then.(st, :ok)
@@ -731,12 +736,12 @@ defmodule Vole.Card.Desk do
               [r | _] -> then.(st, {:error, %RuntimeError{message: "Vulkan did not take a shader: #{r}. The validation layer (layer: true) says why"}})
             end
           st, error -> then.(st, error)
-        end)
+        end, uses)
     end
   end
 
-  @doc "The same for passes of Vole itself, and it waits for them. No other work runs now. An error raises."
-  def pipelines!(st, list), do: st |> pipelines(list, &good!/2) |> quiet(fn _ -> true end)
+  @doc "The same for passes of Vole itself, and it waits for them, and for no other work. An error raises."
+  def pipelines!(st, list), do: st |> pipelines(list, &good!/2, :now) |> quiet(&(&1 == :now))
 
   # The file of the pipelines: a hash, then the bytes of Vulkan. A broken file must never reach a driver.
   defp saved(head) do

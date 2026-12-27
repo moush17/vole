@@ -105,7 +105,9 @@ defmodule Vole.Vk.DoorTest do
       {:VK_SUCCESS, [fence]} = Vk.vkCreateFence(s.device, %{}, nil, :out)
       # The user waits for a fence that nobody opens, for one second.
       user = self()
-      spawn(fn -> Door.card_use(user); send(me, {:waits, self()}); Vk.vkWaitForFences(s.device, 1, [fence], true, 1_000_000_000) end)
+      spawn(fn -> Door.card_use(user); for(pid <- [user, me], do: send(pid, {:waits, self()})); Vk.vkWaitForFences(s.device, 1, [fence], true, 1_000_000_000) end)
+      # The owner lives until then, else `card_use/1` raises.
+      receive do {:waits, _} -> :ok end
       {s, fence}
     end)
     user = receive do {:waits, pid} -> pid end
@@ -137,7 +139,8 @@ defmodule Vole.Vk.DoorTest do
     killed(fn s ->
       {:VK_SUCCESS, [fence]} = Vk.vkCreateFence(s.device, %{}, nil, :out)
       user = self()
-      spawn(fn -> Door.card_use(user); send(me, :waits); Vk.vkWaitForFences(s.device, 1, [fence], true, 1_000_000_000) end)
+      spawn(fn -> Door.card_use(user); for(pid <- [user, me], do: send(pid, :waits)); Vk.vkWaitForFences(s.device, 1, [fence], true, 1_000_000_000) end)
+      receive do :waits -> :ok end
     end)
     assert_receive :waits, 5000
     ending = Task.async(fn -> Vole.Leftover.finish_dead() end)

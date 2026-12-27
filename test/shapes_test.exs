@@ -178,6 +178,65 @@ defmodule ShapesTest do
     refute log =~ "Vulkan's test layer"
     Vole.close()
   end
+
+  # The rectangle {15, 20, 60, 40} with the radii {20, 0, 8, 0}, written corner by corner.
+  @tab [from: {35, 20}, line: {75, 20}, line: {75, 52}, arc: {{67, 52}, 8, 0, :math.pi() / 2}, line: {15, 60}, line: {15, 40}, arc: {{35, 40}, 20, :math.pi(), :math.pi() * 1.5}, close: true]
+  @four {20, 0, 8, 0}
+
+  test "four radii: equal ones are one, two without room make all smaller, and wrong ones raise" do
+    white = [fill: "ffffff"]
+    of = fn r, {w, h} -> Drawing.make([{:rect, 5, 9, w, h, [radius: r, stroke: {2, "ff0000"}, shadow: [{{0, 3}, 4, "00000080"}]] ++ white}, {:group, [clip: {:rect, 5, 9, w, h, radius: r}], [{:rect, 0, 0, 99, 99, white}]}], now: 0) end
+    assert of.({12, 12, 12, 12}, {60, 40}) == of.(12, {60, 40})
+    assert of.({0, 0, 0, 0}, {60, 40}) == of.(0, {60, 40})
+    assert of.({90, 90, 90, 90}, {60, 40}) == of.(20, {60, 40})
+    # The left side has room for half of 30 and 10.
+    assert of.({30, 30, 0, 10}, {40, 20}) == of.({15.0, 15.0, 0.0, 5.0}, {40, 20})
+    refute of.({12, 12, 12, 0}, {60, 40}) == of.(12, {60, 40})
+    assert Drawing.make([{:rect, 5, 9, 0, 40, [radius: @four] ++ white}]).pieces == []
+    for r <- [{1, 2, 3}, {}, {1, 2, 3, -4}, {1, 2, 3, nil}, {1, 2, 3, 4, 5}], item <- [{:rect, 0, 0, 9, 9, [radius: r] ++ white}, {:group, [clip: {:rect, 0, 0, 9, 9, radius: r}], []}] do
+      assert %ArgumentError{} = catch_error(Drawing.make([item])), inspect(item)
+    end
+    # At opacity 0 the clip is a mask, which this blend cannot have beside a mask. The text fits to a rectangle too.
+    frost = [behind: {:blur, 2}, mask: [{:rect, 0, 0, 9, 9, white}], blend: :src_in, opacity: 0, clip: {:rect, 0, 0, 9, 9, radius: @four}]
+    assert_raise ArgumentError, ~r/cannot have this clip:. Take a rectangle with one radius/, fn -> Drawing.make([{:group, frost, []}]) end
+  end
+
+  @tag skip: @skip
+  test "a rectangle with four radii is its path, as a fill and as a clip, and each quarter of its shadow has its radius" do
+    Vole.TestSetup.no_demo()
+    {:ok, _} = Supervisor.start_link([], strategy: :one_for_one, name: ShapesTest.C)
+    {:ok, _} = Vole.open(supervisor: ShapesTest.C, window: false, size: {16, 16}, layer: System.get_env("VOLE_LAYER") == "1", fonts: %{})
+    size = {100, 80}
+    all = {:rect, -500, -500, 1000, 1000, fill: "ffffff"}
+    log = ExUnit.CaptureLog.capture_log(fn ->
+      for stand <- [[], [at: {30.3, -12.6}, turn: 0.4], [scale: {1.3, -0.7}, at: {0, 70}], [opacity: 0.5]] do
+        path = Vole.picture([{:group, stand, [{:path, @tab, fill: "ffffff"}]}], size)
+        assert most(path, Vole.picture([{:group, stand, [{:rect, 15, 20, 60, 40, fill: "ffffff", radius: @four}]}], size)) <= 2, inspect(stand)
+        assert most(path, Vole.picture([{:group, stand ++ [clip: {:rect, 15, 20, 60, 40, radius: @four}], [all]}], size)) <= 2, inspect(stand)
+      end
+      # In a depth. The item stands inside of the box, so both flat worlds have the same size.
+      deep = &Vole.picture([{:group, [matrix: {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0.002, 0, 0, 1}], [{:group, [&1], [{:rect, 16, 21, 58, 38, fill: "ffffff"}]}]}], size)
+      assert most(deep.({:mask, [{:path, @tab, fill: "ffffff"}]}), deep.({:clip, {:rect, 15, 20, 60, 40, radius: @four}})) <= 2
+      line = &Vole.picture([&1], size)
+      assert most(line.({:path, @tab, stroke: {5, "ffffff", dash: [9, 4]}}), line.({:rect, 15, 20, 60, 40, stroke: {5, "ffffff", dash: [9, 4]}, radius: @four})) <= 2
+
+      # The shape stands outside, so only the shadow shows. The middle of the box is {50, 40}.
+      shadow = fn r, blur -> Vole.picture([{:rect, 20, 220, 60, 40, fill: "ffffff", radius: r, shadow: [{{0, -200}, blur, "ffffff"}]}], size) end
+      at = fn bytes, x, y -> :binary.at(bytes, (y * 100 + x) * 4) end
+      {four, [a, b, c, d]} = {shadow.({16, 0, 8, 4}, 2), for(r <- [16, 0, 8, 4], do: shadow.(r, 2))}
+      for x <- 0..99, y <- 0..79 do
+        one = if(y < 40, do: if(x < 50, do: a, else: b), else: if(x < 50, do: d, else: c))
+        assert_in_delta at.(four, x, y), at.(one, x, y), 1, "#{x}, #{y}"
+      end
+      # Three pixels inside of the corner: outside of the round one, and in the sharp one.
+      assert at.(four, 22, 22) < 40 and at.(four, 77, 22) > 120
+      # With this blur, the radius 20 comes to 26, over half of the side. The quarters still meet: no step shows on the two lines between them.
+      wide = shadow.({20, 0, 0, 0}, 10)
+      assert Enum.max(for(y <- 0..79, do: abs(at.(wide, 49, y) - at.(wide, 50, y))) ++ for(x <- 0..99, do: abs(at.(wide, x, 39) - at.(wide, x, 40)))) <= 1
+    end)
+    refute log =~ "Vulkan's test layer", log
+    Vole.close()
+  end
   defp most(a, b), do: Enum.zip_reduce(:binary.bin_to_list(a), :binary.bin_to_list(b), 0, fn a, b, m -> max(m, abs(a - b)) end)
   defp save(bytes, {w, _}, name), do: Vole.Png.write(Vole.TestSetup.out(name), w, for(<<b, g, r, a <- bytes>>, into: <<>>, do: <<r, g, b, a>>))
   defp until(f), do: f.() || (Process.sleep(20); until(f))

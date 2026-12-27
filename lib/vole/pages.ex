@@ -15,6 +15,7 @@ defmodule Vole.Pages do
   # - `{:clip, steps, rule, m, calls}`: nothing outside of this path shows.
   # - `{:filter, what, m, calls, item}`: these calls after `{:blur, deviation}` or `{:shadow, {x, y}, deviation, color}`, whose numbers are those that `m` brings to the pixels of the page.
   # - `{:group, how, calls}`: a picture of its own, that then gets the `opacity`, the `mask` (calls, or nil) and the `blend` of `how`. With `out`, it shows where the mask is clear.
+  # - `{:link, address, steps, calls}`: a click in these four steps, which count in the pixels of the page, opens the address. No other link is in the calls. They can be empty, because a link with a rectangle of its own comes after its items.
   #
   # The steps are those of `Vole.Path` with no `arc:`, and a part always begins with `from:`. `m` is `{a, b, c, d, e, f}` as `matrix:` of a group, from the numbers of the steps to the pixels of the page.
   # A color is `{r, g, b, a}` from 0 to 1 with the alpha beside it. A paint is one of these, and its matrix brings its own numbers to those of the steps:
@@ -155,13 +156,22 @@ defmodule Vole.Pages do
 
   @doc "The box `{left, top, right, bottom}` in which a call or a list of calls draws, in the pixels of the page, or nil when it draws nothing. It can be larger than needed."
   def box(calls) when is_list(calls), do: calls |> Enum.map(&box/1) |> Enum.reject(&is_nil/1) |> then(&if(&1 != [], do: around(for({l, t, r, b} <- &1, p <- [{l, t}, {r, b}], do: p))))
-  def box({:clip, _, _, _, calls}), do: box(calls)
+  def box({:clip, steps, _, m, calls}), do: calls |> box() |> within(steps, m)
   def box({:group, _, calls}), do: box(calls)
+  # The steps are around the calls.
+  def box({:link, _, steps, _}), do: steps |> points() |> around()
   def box({:words, _, _, _}), do: nil
   def box({:filter, _, m, _, _} = call), do: call |> own() |> moved(m)
   def box({:image, _, _, _, _, m, _} = call), do: moved(own(call), m)
   def box({:triangles, _, m, _} = call), do: moved(own(call), m)
   def box(call), do: call |> own() |> moved(elem(call, 3))
+  @doc "The part of a box that is in the box of the steps of a clip with the matrix `m`, or nil when none is."
+  def within(box, steps, m) do
+    with {l, t, r, b} <- box, {left, top, right, bottom} <- steps |> points() |> around() |> moved(m) do
+      {l, t, r, b} = {max(l, left), max(t, top), min(r, right), min(b, bottom)}
+      if(l < r and t < b, do: {l, t, r, b})
+    end
+  end
   @doc "The same for one path, image, list of triangles, run of letters or filter, in the numbers of its steps."
   def own({:fill, steps, _, _, _, _}), do: steps |> points() |> around()
   def own({:stroke, steps, {width, how}, _, _, _}) do
@@ -252,7 +262,8 @@ defmodule Vole.Pages do
   end
   defp one({:image, x, y, w, h, photo, opts} = item, m) do
     {photo, {wide, high}, _, _} = Paints.image(photo, :linear)
-    how = %{alpha: opts[:alpha] || 1, filter: opts[:filter] || :linear}
+    # A file cannot ask for the cubic filter, only for a smooth image.
+    how = %{alpha: opts[:alpha] || 1, filter: if(opts[:filter] == :nearest, do: :nearest, else: :linear)}
     part = opts[:part] || {0, 0, wide, high}
     if(w == 0 or h == 0 or how.alpha == 0, do: [], else: for({box, part} <- parts({x, y, w, h}, part, opts[:slice]), do: {:image, eight!(photo, item), box, part, how, stand(opts, m), item}))
   end
@@ -276,7 +287,7 @@ defmodule Vole.Pages do
     end
   end
   defp one({:group, opts, items} = item, m) do
-    o = Map.merge(Map.merge(@stand, %{clip: nil, opacity: 1, mask: nil, out: false, blend: :over, behind: nil, filter: []}), Map.new(opts))
+    o = Map.merge(Map.merge(@stand, %{clip: nil, opacity: 1, mask: nil, out: false, blend: :over, behind: nil, filter: [], link: nil}), Map.new(opts))
     if is_tuple(o.matrix) and tuple_size(o.matrix) == 16, do: no!(item, "it is a sheet that turns away from the eye")
     for filter <- o.filter, elem(filter, 0) not in [:blur, :shadow], do: no!(item, "it has filter: with #{inspect(elem(filter, 0))}")
     o.behind == nil || no!(item, "it has behind:")
@@ -290,14 +301,20 @@ defmodule Vole.Pages do
       calls = Enum.reduce(o.filter, if(o.filter == [], do: walk(items, m), else: around_page(fn -> walk(items, m) end)), &filter(&2, &1, m, item))
       mask = o.mask && walk(o.mask, m)
       calls = if(mask != nil or o.blend != :over or o.opacity < 1, do: [{:group, %{opacity: o.opacity, blend: o.blend, mask: mask, out: o.out}, calls}], else: calls)
-      case o.clip do
+      calls = case o.clip do
         nil -> calls
         {:path, path, own} -> cut(if(is_list(path), do: path, else: path.steps), own[:rule] || :nonzero, m, calls)
         {:rect, x, y, w, h} -> x |> square(y, w, h, 0) |> cut(:nonzero, m, calls)
         {:rect, x, y, w, h, own} -> x |> square(y, w, h, own[:radius] || 0) |> cut(:nonzero, m, calls)
       end
+      link(o.link, m, calls)
     end
   end
+  defp link(nil, _, calls), do: calls
+  # An empty row of `Vole.Text.boxes/3` has no width.
+  defp link({_, {_, _, w, h}}, _, calls) when w == 0 or h == 0, do: calls
+  defp link({url, {x, y, w, h}}, m, calls), do: calls ++ [{:link, url, x |> square(y, w, h, 0) |> each(&at(m, &1)), []}]
+  defp link(url, _, calls), do: with({l, t, r, b} <- box(calls), do: [{:link, url, square(l, t, r - l, b - t, 0), calls}], else: (_ -> calls))
   # The rectangles of an image and the pixels in them: one, or up to nine with `slice:`.
   defp parts(box, part, nil), do: [{box, part}]
   defp parts({x, y, w, h}, {u, v, s, t} = part, slice) do
@@ -345,7 +362,7 @@ defmodule Vole.Pages do
   defp filter(calls, {:blur, _} = what, m, item), do: [{:filter, what, m, calls, item}]
   defp filter(calls, {:shadow, at, s, color}, m, item), do: with({:color, color} <- color(Drawing.color(color)), do: [{:filter, {:shadow, at, s, color}, m, calls, item}], else: (nil -> calls))
 
-  defp square(x, y, w, h, r), do: Drawing.rect(w, h, min(r, min(w, h) / 2)).steps |> steps() |> each(fn {a, b} -> {a + x, b + y} end)
+  defp square(x, y, w, h, r), do: Drawing.rect(w, h, Drawing.radius(r, w, h)).steps |> steps() |> each(fn {a, b} -> {a + x, b + y} end)
   # The steps of the circle around 0 with the radius 1, larger and at their place. So the dashes begin where they do in a picture.
   defp round(x, y, rx, ry), do: Drawing.circle(1).steps |> steps() |> each(fn {a, b} -> {a * rx + x, b * ry + y} end)
 

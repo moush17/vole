@@ -7,7 +7,7 @@ defmodule Vole.Pdf do
   #
   # The state: `n` is the number of the last object, `objects` has their bytes, `made` the number of each one that can come again, `uses` the names that this page or form needs, `base` the matrix of the page,
   # `size` its size, `photos` and `room` those of `Vole.Pages.start/0`, and `fonts` for each face its number, the glyphs that it needs (true for one that somebody sees),
-  # and their characters, see `clusters/3`. In the picture of an emoji, `part` has the space around the things in it, else it is nil.
+  # and their characters, see `clusters/3`. `links` are those of this page, the last one first, and `cut` is the box in which a link can be, or nil. In the picture of an emoji, `part` has the space around the things in it, else it is nil.
   import Bitwise
   import Vole.Pages, only: [number: 1, numbers: 1, spend: 2]
   alias Vole.{Font, Items, Pages, Png}
@@ -38,7 +38,7 @@ defmodule Vole.Pdf do
     head = info(o)
     is_list(pages) and pages != [] || raise ArgumentError, "the pages of a PDF are a list of {items, {width, height}} with one at least, and not #{inspect(pages, limit: 5)}"
     # The first objects are the catalog, the list of the pages and the info.
-    st = Map.merge(Pages.start(), %{n: 3, objects: %{}, made: %{}, uses: MapSet.new(), base: nil, size: nil, fonts: %{}, part: nil, named: o[:fonts] && Items.new(o.fonts).named})
+    st = Map.merge(Pages.start(), %{n: 3, objects: %{}, made: %{}, uses: MapSet.new(), base: nil, size: nil, cut: nil, fonts: %{}, links: [], part: nil, named: o[:fonts] && Items.new(o.fonts).named})
     {kids, st} = Enum.map_reduce(Vole.Options.proper!(pages, "the pages of a PDF are a list"), st, &page/2)
     st = st.fonts |> Enum.sort_by(fn {_, font} -> font.n end) |> Enum.reduce(st, &font/2)
     lang = if(o[:lang], do: ["/Lang ", text(o.lang)], else: "")
@@ -73,11 +73,17 @@ defmodule Vole.Pdf do
 
   defp page({items, {w, h}}, st) when is_number(w) and is_number(h) and w > 0 and h > 0 and w <= @side and h <= @side do
     calls = Pages.calls(items, {w, h}, st.named)
-    {bytes, uses, st} = content(calls, %{st | base: {1, 0, 0, -1, 0, h}, size: {w, h}})
+    {bytes, uses, st} = content(calls, %{st | base: {1, 0, 0, -1, 0, h}, size: {w, h}, cut: {0, 0, w, h}, links: []})
     {n, st} = stream(st, "", bytes)
-    object(st, ["<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ", numbers([w, h]), "] /Group << /S /Transparency /CS /DeviceRGB >> /Resources ", uses, " /Contents #{n} 0 R >>"])
+    {links, st} = st.links |> Enum.reverse() |> Enum.map_reduce(st, &link/2)
+    object(st, ["<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ", numbers([w, h]), "] /Group << /S /Transparency /CS /DeviceRGB >> /Resources ", uses, " /Contents #{n} 0 R ", if(links != [], do: ["/Annots [", Enum.map(links, &"#{&1} 0 R "), "] "], else: ""), ">>"])
   end
   defp page(other, _), do: raise(ArgumentError, "a page of a PDF is {items, {width, height}} with sides of more than 0 and at most #{@side}, and not #{inspect(other, limit: 5)}")
+
+  # The address is ASCII, see `Vole.Drawing`, and only these three characters can end it.
+  defp link({url, box}, st) do
+    object(st, ["<< /Type /Annot /Subtype /Link /Rect [", numbers(box), "] /Border [0 0 0] /A << /S /URI /URI (", String.replace(url, ["\\", "(", ")"], &("\\" <> &1)), ") >> >>"])
+  end
 
   # ---- Objects
 
@@ -140,8 +146,8 @@ defmodule Vole.Pdf do
   end
   defp call({:clip, steps, rule, m, calls}, st) do
     {start, st} = done(["q ", path(steps, Pages.times(st.base, m)), if(rule == :even_odd, do: "W* n\n", else: "W n\n")], st)
-    {inner, st} = draw(calls, st)
-    {[start, inner, "Q\n"], st}
+    {inner, own} = draw(calls, %{st | cut: Pages.within(st.cut, steps, m)})
+    {[start, inner, "Q\n"], %{own | cut: st.cut}}
   end
   defp call({:group, how, calls}, st) do
     {kind, masks} = if(how.out, do: {"Luminosity", around(how.mask, st)}, else: {"Alpha", how.mask})
@@ -150,6 +156,12 @@ defmodule Vole.Pdf do
     {state, st} = state(st, how.opacity, [if(how.blend != :over, do: "/BM /#{@blends[how.blend]} ", else: ""), if(mask, do: mask(kind, mask), else: "")])
     {form, st} = uses(st, :form, n)
     done(["q ", state, form, " Do Q\n"], st)
+  end
+  # The part of it on the page and in the clips around it, with y up. One beside them is none.
+  defp call({:link, url, steps, calls}, st) do
+    {bytes, st} = draw(calls, st)
+    {_, h} = st.size
+    {bytes, with({l, t, r, b} <- Pages.within(st.cut, steps, {1, 0, 0, 1, 0, 0}), do: %{st | links: [{url, [l, h - b, r, h - t]} | st.links]}, else: (_ -> st))}
   end
   # The picture of an emoji is a group, so an alpha is that of the whole one.
   defp call({:part, key, {w, h}, m, alpha}, st) do

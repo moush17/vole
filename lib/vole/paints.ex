@@ -22,7 +22,7 @@ defmodule Vole.Paints do
   def new({:gradient, shape, stops, opts}) when is_list(opts) do
     o = opts |> Vole.Options.check!([at: {0, 0}, turn: 0, scale: 1, around: {0, 0}, matrix: nil, extend: :pad, mix: :srgb]) |> Map.new()
     extend = one_of(o, :extend, pad: 0, repeat: 1, mirror: 2)
-    mix = one_of(o, :mix, srgb: 0, linear: 4)
+    mix = one_of(o, :mix, srgb: 0, linear: 4, oklab: 0)
     {{a, b, c, d} = m, {e, f}, _} = Drawing.moved(o, opts)
     {kind, {x, y}, own, circles} = with({kind, at, own} <- form(shape), do: {kind, at, own, {0, 0, 0, 0}})
     all = stops(stops)
@@ -36,10 +36,10 @@ defmodule Vole.Paints do
         ahead(last)
       true ->
         {x, y} = turned(m, {x, y})
-        n = length(stops)
+        shown = if(o.mix == :oklab, do: kept(stops), else: stops)
         {r, g, b, _} = stops |> Enum.map(&elem(&1, 1)) |> Enum.reduce(fn c, sum -> each(c, sum, &+/2) end)
-        %__MODULE__{inv: times(own, {d / det, -elem(m, 1) / det, -c / det, a / det}), at: {x + e, y + f}, kind: kind, extend: extend + mix + if(wide?(), do: 8, else: 0), count: n, mean: {r / n, g / n, b / n, 1.0}, circles: circles,
-          stops: for({at, color} <- stops, into: <<>>, do: Shader.pack(%Stop{color: if(mix == 0, do: color, else: linear(color)), at: at, spare: {0, 0, 0}}))}
+        %__MODULE__{inv: times(own, {d / det, -elem(m, 1) / det, -c / det, a / det}), at: {x + e, y + f}, kind: kind, extend: extend + mix + if(wide?(), do: 8, else: 0), count: length(shown), mean: {r / length(stops), g / length(stops), b / length(stops), 1.0}, circles: circles,
+          stops: for({at, color} <- shown, into: <<>>, do: Shader.pack(%Stop{color: if(mix == 0, do: color, else: linear(color)), at: at, spare: {0, 0, 0}}))}
     end
   end
   def new(other), do: raise(ArgumentError, "a gradient is {:gradient, form, stops, options}, and not #{inspect(other, limit: 5)}")
@@ -49,6 +49,7 @@ defmodule Vole.Paints do
     o = opts |> Vole.Options.check!([at: {0, 0}, turn: 0, scale: 1, around: {0, 0}, matrix: nil, extend: :pad, filter: :linear]) |> Map.new()
     extend = one_of(o, :extend, pad: :clamp, repeat: :repeat, mirror: :mirror)
     {{a, b, c, d}, at, _} = Drawing.moved(o, opts)
+    o.filter != :cubic || raise ArgumentError, "an image as a paint takes filter: :linear or :nearest, and not :cubic, which is for an {:image, x, y, width, height, image, options}"
     {photo, _, read, mix} = image(photo, o.filter, extend)
     det = a * d - b * c
     # `count` is 1 for a smooth image and 2 for `:nearest`, and `Vole` writes 0 when the image is gone. A text has the weight of a middle gray.
@@ -59,10 +60,10 @@ defmodule Vole.Paints do
   @doc "The handle of an image as Vole has it, its size, the number of the sampler, and 1 when it mixes two sizes of the image. It raises when the image is gone. A handle can be made up, so only its id counts."
   def image(photo, filter, wrap \\ :clamp)
   def image(%Image{} = photo, filter, wrap) do
-    filter in [:linear, :nearest] || raise ArgumentError, "filter: is :linear or :nearest, and not #{inspect(filter)}"
+    filter in [:linear, :nearest, :cubic] || raise ArgumentError, "filter: is :linear, :nearest or :cubic, and not #{inspect(filter)}"
     o = Desk.object(photo)
     o.kind == :image and o.format != :depth || raise ArgumentError, "a picture shows an image with colors, and not #{inspect(photo)}"
-    {%Image{id: o.id, slot: o.slot, format: o.format}, o.size, Card.sampler(filter: filter, wrap: wrap).slot, if(filter == :linear, do: 1, else: 0)}
+    {%Image{id: o.id, slot: o.slot, format: o.format}, o.size, Card.sampler(filter: if(filter == :nearest, do: :nearest, else: :linear), wrap: wrap).slot, if(filter == :nearest, do: 0, else: 1)}
   end
   def image(other, _, _), do: raise(ArgumentError, "an image is what Vole.Card.image/2 gives, and not #{inspect(other, limit: 5)}")
 
@@ -136,6 +137,73 @@ defmodule Vole.Paints do
   # A sweep shows only what is between 0 and 1, and the shader mixes its last stop with its first one where they meet.
   defp ends([_ | [{at, _} | _] = stops]) when at == 0, do: ends(stops)
   defp ends(stops), do: with({low, high} <- Enum.split_while(stops, &(elem(&1, 0) < 1)), do: low ++ Enum.take(high, 1))
+
+  # An item calls `new/1` in each frame, so the process keeps the stops of its last gradients. Past 32 of them it starts again.
+  defp kept(stops) do
+    all = Process.get({__MODULE__, :oklab}, %{})
+    key = {stops, wide?()}
+    case all do
+      %{^key => shown} -> shown
+      _ ->
+        shown = between(stops)
+        Process.put({__MODULE__, :oklab}, Map.put(if(map_size(all) < 32, do: all, else: %{}), key, shown))
+        shown
+    end
+  end
+  # `mix: :oklab` puts more stops between two, mixed in OKLab and written as sRGB, so the shader and the files mix short straight pieces of sRGB. A gap is cut in two where it is farthest
+  # from OKLab, until it is within 1 of 255. So colors that are near get few pieces, and a file gets few stops. Two stops at one place stay a sharp border.
+  # shortcut: 32 pieces for a gap at most, and 256 stops in all. With more than 7 gaps of far colors the mix is less exact. More needs a larger limit.
+  defp between(stops) do
+    gaps = Enum.zip(stops, tl(stops))
+    most = min(32, 1 + div(@most - length(stops), max(Enum.count(gaps, fn {{p, c}, {q, d}} -> q > p and c != d end), 1)))
+    [hd(stops) | Enum.flat_map(gaps, fn {{p, c}, {q, d}} -> if(q > p and c != d, do: for({t, color} <- bends(c, d, most), do: {p + (q - p) * t, color}), else: []) ++ [{q, d}] end)]
+  end
+  # The places from 0 to 1 and the colors inside of one gap.
+  defp bends({_, _, _, first} = c, {_, _, _, last} = d, most) do
+    {from, to} = {lab(c), lab(d)}
+    # Between two colors of sRGB, OKLab can leave it. A window of 8 bits cuts that in each case, and here it saves a file the stops that colors outside of sRGB get.
+    cut = not wide?() and Enum.all?([c, d], fn {r, g, b, _} -> Enum.all?([r, g, b], &(&1 >= 0 and &1 <= 1)) end)
+    at = fn t ->
+      {r, g, b} = unlab(List.to_tuple(for i <- 0..2, do: elem(from, i) + (elem(to, i) - elem(from, i)) * t))
+      [r, g, b] = if(cut, do: Enum.map([r, g, b], &min(max(&1, 0.0), 1.0)), else: [r, g, b])
+      {r, g, b, first + (last - first) * t}
+    end
+    split([piece({0, c}, {1, d}, at)], 1, most, at)
+  end
+  defp split(pieces, n, most, at) do
+    {far, {s, _} = first, {t, _} = last} = worst = Enum.max(pieces)
+    if far > 1 / 255 and n < most do
+      middle = {(s + t) / 2, at.((s + t) / 2)}
+      split([piece(first, middle, at), piece(middle, last, at) | List.delete(pieces, worst)], n + 1, most, at)
+    else
+      pieces |> Enum.map(&elem(&1, 1)) |> Enum.sort_by(&elem(&1, 0)) |> tl()
+    end
+  end
+  # How far the straight piece is from the mix, at three places of it.
+  defp piece({s, c} = first, {t, d} = last, at) do
+    far = for w <- [0.25, 0.5, 0.75], {r, g, b, _} = at.(s + (t - s) * w), {x, y, z, _} = each(c, d, &(&1 + (&2 - &1) * w)), do: Enum.max([abs(r - x), abs(g - y), abs(b - z)])
+    {Enum.max(far), first, last}
+  end
+
+  # Between sRGB and OKLab of Björn Ottosson. A number past 100 counts as 100 here, so no power of it is too large.
+  @doc false
+  def lab(color) do
+    [r, g, b] = for i <- 0..2, do: light(min(max(elem(color, i), -100), 100))
+    l = cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
+    m = cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
+    s = cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
+    {0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s, 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s, 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s}
+  end
+  @doc false
+  def unlab({light, a, b}) do
+    l = cube(light + 0.3963377774 * a + 0.2158037573 * b)
+    m = cube(light - 0.1055613458 * a - 0.0638541728 * b)
+    s = cube(light - 0.0894841775 * a - 1.2914855480 * b)
+    {curve(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s), curve(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s), curve(-0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s)}
+  end
+  defp cbrt(v) when v < 0, do: -cbrt(-v)
+  defp cbrt(v), do: :math.pow(v, 1 / 3)
+  defp cube(v), do: v * v * v
 
   defp one_of(o, key, words), do: words[o[key]] || raise(ArgumentError, "#{key}: is one of #{inspect(Keyword.keys(words))}, and not #{inspect(o[key])}")
 

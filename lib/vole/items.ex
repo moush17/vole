@@ -37,6 +37,8 @@ defmodule Vole.Items do
   All but the triangles need `fill:` or `stroke:`. It can have both, and the fill is below the stroke.
 
   - `stroke: {width, color}` or `{width, color, opts}` draws the line around it, for example `stroke: {3, "2b2118", join: :round, dash: [12, 6]}`. `Vole.Path.stroke/2` has a table of the options.
+  - `radius: 12` is for all corners of a rectangle, and `radius: {16, 16, 0, 4}` for each one: top left, top right, bottom right, bottom left. When two have no room on a side, all four get smaller by the same factor, as in CSS.
+    With different corners, the shadow has each radius up to half of the shorter side.
   - `scale: 2` or `{2, 1}` and then `turn: 0.3` (radians, with the clock) go around the point `around: {x, y}`, which is `{0, 0}` when nothing is given. Then `at: {x, y}` moves the item.
     These numbers are cheap to change: the path on the card stays the same.
   - `shadow: [{{0, 3}, 3, "422c0e29"}]` for a rectangle and a circle: a list of shadows below the shape. Each one has its place from the shape, its blur (the standard deviation, half of the blur in CSS) and its color.
@@ -68,6 +70,7 @@ defmodule Vole.Items do
   - `extend: :repeat` or `:mirror` says how it goes on outside of 0 and 1. With `:pad` it has the first color before the start and the last color after the end, and this is so when nothing is given. A sweep has no outside.
   - `at:`, `turn:`, `scale:` and `around:`, or `matrix:`, move the gradient inside of its item, as they do for a shape.
   - `mix: :linear` mixes light and not the numbers of sRGB, so red to green has a bright yellow in its middle.
+  - `mix: :oklab` mixes in OKLab, as `in oklab` of CSS, so the steps look even. Vole cuts each gap between two stops into at most 32 pieces, and has at most 256 stops in all, so with more than 7 gaps of far colors the mix can be less exact. A PDF holds 4,096 stops over all repeats of a gradient, so such a one can repeat at least 117 times there with two stops, and 15 times with 256.
 
   The alpha comes in after the mix, so `"ff800000"` is a clear orange. A gradient with one stop, one with a radius or a length of at most 0.000001, and one that its transform makes flat are the plain color of their last stop.
   `:circles` with one stop colors only where its circles come, and two equal circles are clear.
@@ -86,6 +89,7 @@ defmodule Vole.Items do
   | `part: {x, y, w, h}` | shows only these pixels of the image. Nothing beside them mixes in |
   | `slice: {l, t, r, b}` | nine parts: the corners keep their size, and the sides and the middle grow. See below |
   | `filter: :linear` or `:nearest` | mixes the pixels, or takes the nearest one. `:linear` is the rule when nothing is given |
+  | `filter: :cubic` | smoother than `:linear` when the image is enlarged. Not with `slice:`, and not in a paint. See below |
   | `alpha: 0.8` | from 0 to 1 |
   | `at:`, `turn:`, `scale:`, `around:` | the same as for a shape. The sides stay smooth |
 
@@ -98,9 +102,11 @@ defmodule Vole.Items do
   - An image that is drawn small needs `mipmaps: true`, else it flickers. Vole mixes two of its smaller copies.
     When the width or height of the image is no power of two, a pixel of such a copy can have a few percent of the pixel beside it, and then this comes into a `part:` too.
     A `part:` of such an image, and each image with `slice:`, is drawn in another way than text and simple shapes, so each change between them begins a new draw, see "Limits". Many icons with text need fewer draws when all icons come first, or with an image without `mipmaps:`.
+  - `filter: :cubic` (Catmull-Rom) reads 16 pixels of the image for each pixel on the screen, so a large image costs more time, most of all on a software driver. At its own size an image keeps its pixels, and one that gets smaller in its width or height is drawn as with `:linear`.
+    It is drawn in the same way as a `part:` of an image with smaller copies, see above. A PDF and an SVG say only that the image is smooth, and the program that shows them picks the filter.
   - The color of a pixel has its alpha in it: red at one half is `<<128, 0, 0, 128>>`. `Vole.Card.image({:file, path})` multiplies the alpha of a PNG file into its color, and with `multiply: false` it does not. Bytes from the program must have it in them already.
   - Take the format `:rgba8`, or `:bgra8` for the bytes of `Vole.picture/3`: `Vole.Card.image({w, h, Vole.picture(items, {w, h})}, format: :bgra8)`. So a program can draw its own sprites at its start. The card gives the pixels of `:srgba8` as light, for shaders, and they are too dark in a picture.
-  - `{:image, photo, opts}` is a paint: in `fill:`, a stroke, a line and a text. One pixel of the image is one pixel of the item. It takes `at:`, `turn:`, `scale:`, `around:` or `matrix:`, `extend:` as a gradient does, and `filter:`.
+  - `{:image, photo, opts}` is a paint: in `fill:`, a stroke, a line and a text. One pixel of the image is one pixel of the item. It takes `at:`, `turn:`, `scale:`, `around:` or `matrix:`, `extend:` as a gradient does, and `filter:` with `:linear` or `:nearest`.
   - An image that a pass of `Vole.scene/2` draws can stand in a picture of the same window. The picture shows what the pass drew in this frame.
   - A picture that shows holds its images until no frame has them. When an image is free or its owner ended, the frames go on with it until Vole makes them again: for the next picture in this window, a new size or `Vole.read/0`. Then its items are left out, a paint with it is clear, and the log says so.
     `Vole.show/2` raises for an image that is free already. After a lost card each image comes back from its source, and the picture with it.
@@ -116,7 +122,7 @@ defmodule Vole.Items do
   |---|---|
   | `at:`, `turn:`, `scale:`, `around:` | the same as for a shape. The numbers of the items count from the group |
   | `matrix: {a, b, c, d, e, f}` | in place of these four: x' = a x + c y + e and y' = b x + d y + f |
-  | `clip: {:rect, x, y, w, h, radius: 12}` | nothing outside of this rectangle shows. It turns with the group. At most four clips stand inside of each other |
+  | `clip: {:rect, x, y, w, h, radius: 12}` | nothing outside of this rectangle shows. It turns with the group. At most four clips stand inside of each other. `radius:` can have four numbers, and then it costs as much as a clip by a path |
   | `clip: {:path, path, rule: :nonzero}` | nothing outside of this path shows. `path` is a `Vole.Path` or a list of steps, and `rule:` can be `:even_odd`. See below for its cost |
   | `matrix:` with 16 numbers | a depth: the group is a flat sheet that can turn away from the eye. See below |
   | `opacity: 0.5` | 0 is nothing and 1 is all. It counts for the group as one thing, so an item in it does not shine through the one above it |
@@ -126,6 +132,8 @@ defmodule Vole.Items do
   | `blend: :multiply` | darkens what is below it. This is one of the 25 blends that read what is below the group, see `Blends` below |
   | `filter: [blur: 4]` | changes the picture of the group. See `Filters` below |
   | `behind: {:blur, 12}` | what is below the group is blurred there, as behind frosted glass. See `Filters` below |
+  | `link: "https://elixir-lang.org"` | in a file of `Vole.pdf/2` and `Vole.svg/3`, a click on the box of the group opens this address, without what its `clip:` cuts away. It begins with `https:`, `http:` or `mailto:`, and has only ASCII characters and no space, see `URI.encode/1`. A window only checks it. No link stands in another link or in a `mask:` |
+  | `link: {"https://elixir-lang.org", {x, y, w, h}}` | only this rectangle opens it, and it turns with the group. `items` can be `[]`. For words in a `:layout`, take a group with the same address for each rectangle of `Vole.Text.boxes/3`, such as two for a link over two rows |
 
   The 16 numbers stand row by row, and `matrix3d` of CSS has the same ones column by column. A point `{x, y}` of the group comes to `{X / W, Y / W}` with
   `X = m0 x + m1 y + m3`, `Y = m4 x + m5 y + m7` and `W = m12 x + m13 y + m15`. The other numbers are for a third direction, and they do nothing here. What is behind the eye (`W` not over 0) does not show.
@@ -296,13 +304,13 @@ defmodule Vole.Items do
   alias Vole.{Drawing, Font}
   alias Vole.Text.Runs
 
-  defstruct fonts: %{}, named: %{}, rows: %{}, letters: %{}, shelf: {1, 1, 0}
+  defstruct fonts: %{}, named: %{}, rows: %{}, places: <<>>, letters: %{}, shelf: {1, 1, 0}
 
   @atlas 2048
   @full "the image of the letters is full"
 
   @doc false
-  # The state to start with. `fonts` is a map from a name to a source of `Vole.Font.load/1`, or to a font. `named` has them for `Vole.Drawing.make/2`, and `rows` the rows of letters of the last picture that `build/3` made.
+  # The state to start with. `fonts` is a map from a name to a source of `Vole.Font.load/1`, or to a font. `named` has them for `Vole.Drawing.make/2`, and `rows` the rows of letters of the last picture that `build/3` made. `places` are those of that picture.
   # A font that can not be read raises. With `again`, after a crash, it is that of the system in its place, because else each new start would fail.
   def new(fonts, again \\ false) do
     (is_map(fonts) and not is_struct(fonts)) or (is_list(fonts) and not List.improper?(fonts) and Enum.all?(fonts, &match?({_, _}, &1))) ||
@@ -330,43 +338,66 @@ defmodule Vole.Items do
 
   @doc false
   # A picture, or the drawing of `Vole.Drawing.make/2`, to `{pieces, letters, state}`. A piece is `{way, bytes}` with the records of items beside each other that one shader draws.
-  # `{way, bytes, {{place, paint}, {x, y}, span}}` is a row of letters, and `seen/2` puts it to its place.
+  # `{way, bytes, {:row, span}}` is a row of letters, and `seen/2` leaves it out when the picture does not show it. `state.places` has the places of the drawing, and behind them those of the rows that moved.
   # `letters` holds `{x, y, w, h, bytes}` for each letter that is new. Vole copies them into the image of the letters before it draws the records. `now` is the time on the clock of the time block.
   #
   # When the image has no room for a new letter, this raises an `ArgumentError` for which `full?/1` is true. `state` is still good then. `Vole` builds
   # all pictures again from `empty(state)` then, with a new image for the letters. A frame that the card still draws keeps the old image.
-  def build(%Drawing{pieces: pieces, letters: letters}, %__MODULE__{} = st, _) do
+  def build(%Drawing{pieces: pieces, letters: letters, places: places}, %__MODULE__{} = st, _) do
     old = st.rows
-    {pieces, {new, st}} = Enum.flat_map_reduce(pieces, {[], %{st | rows: %{}}}, fn
+    # The places of rows start at a number that stays when the picture gets a few more groups.
+    first = Enum.find(Stream.iterate(64, &(&1 * 2)), &(&1 * 64 >= byte_size(places)))
+    taken = for {_, {_, {:own, ^first, n}, _}} <- old, into: %{}, do: {n, true}
+    {pieces, {new, st, own, _}} = Enum.flat_map_reduce(pieces, {[], %{st | rows: %{}}, %{}, first}, fn
       # A row that no window shows yet, see `Vole.Letters.later/4`.
       {:row, _, _, _, _, later, _, _}, acc when is_tuple(later) -> {[], acc}
-      {:row, way, place, key, {_, y} = shift, bytes, _, {top, bottom}}, {new, st} ->
-        {records, new, st} = case old do
-          %{^key => records} -> {records, new, st}
-          _ -> placed(bytes, letters, new, st)
+      {:row, way, {n, paint}, key, {_, y} = shift, bytes, _, {top, bottom}}, {new, st, own, free} ->
+        {records, was, done} = with(nil <- old[key], do: {nil, nil, nil})
+        {records, new, st} = if(records, do: {records, new, st}, else: placed(bytes, letters, new, st))
+        here = {n, paint, shift}
+        # A row that moved gets a place of its own, so its records stay the same when it moves again. All others stand where their records say, because the card reads no place for them.
+        place = if(was not in [nil, here] and paint == 0 and elem(key, 2) != nil, do: moved(binary_part(places, n * 64, 64), shift))
+        {at, own, free} = case was do
+          _ when place == nil -> {here, own, free}
+          # The same row can stand in the picture two times.
+          {:own, ^first, n} when not is_map_key(own, n) -> {was, Map.put(own, n, place), free}
+          _ -> (n = free(free, taken); {{:own, first, n}, Map.put(own, n, place), n + 1})
         end
-        # The row stands `shift` away, so its records stay the same when it moves. With no place of a group, its lowest and highest pixel are known.
-        {[{way, records, {place, shift, if(elem(place, 0) == 0, do: {y + top, y + bottom})}}], {new, put_in(st.rows[key], records)}}
+        done = if(at == was, do: done, else: stood(records, at))
+        # With no place of a group, its lowest and highest pixel are known.
+        {[{way, done, {:row, if(n == 0, do: {y + top, y + bottom})}}], {new, %{st | rows: Map.put_new(st.rows, key, {records, at, done})}, own, free}}
       piece, acc -> {[piece], acc}
     end)
-    {Drawing.join(pieces), new, st}
+    places = if own == %{}, do: places, else: IO.iodata_to_binary([places, <<0::size(first * 512 - bit_size(places))>> | for(n <- first..Enum.max(Map.keys(own)), do: Map.get(own, n, <<0::512>>))])
+    {Drawing.join(pieces), new, %{st | places: places}}
   end
   def build(items, st, now), do: build(Drawing.make(items, now: now, fonts: st.named), st, now)
 
   @doc false
-  # The pieces of `build/3` for a picture of this height, with the rows of letters where they stand. A row above or below the picture is left out, so a larger window shows more of them.
-  # All rows go into one draw with the items beside them, because each draw costs time in `Vole` and on the card.
+  # The pieces of `build/3` for a picture of this height. A row above or below the picture is left out, so a larger window shows more of them.
+  # All rows go into one draw with the items beside them, because each draw costs time in `Vole` and on the card. Its bytes stay a list, because `Vole.Paint.bytes/6` copies them anyway.
   def seen(pieces, high) do
     pieces |> Enum.flat_map(fn
-      {_, _, {_, _, {top, bottom}}} when bottom <= 0 or top >= high -> []
-      {way, records, {{place, 0}, {u, v}, _}} ->
-        [{way, for(<<x::float-little-32, y::float-little-32, a::binary-44, _::32, b::binary-24 <- records>>, into: <<>>, do: <<x + u::float-little-32, y + v::float-little-32, a::binary, place::little-32, b::binary>>)}]
-      # A letter with a color of its own has 0 for its paint.
-      {way, records, {{place, paint}, {u, v}, _}} ->
-        [{way, for(<<x::float-little-32, y::float-little-32, a::binary-44, _::32, own::little-32, b::binary-20 <- records>>, into: <<>>, do: <<x + u::float-little-32, y + v::float-little-32, a::binary, place::little-32, own * paint::little-32, b::binary>>)}]
+      {_, _, {:row, {top, bottom}}} when bottom <= 0 or top >= high -> []
+      {way, records, {:row, _}} -> [{way, records}]
       piece -> [piece]
-    end) |> Drawing.join()
+    end) |> Drawing.join(& &1)
   end
+
+  defp free(n, taken), do: if(is_map_key(taken, n), do: free(n + 1, taken), else: n)
+
+  # The place of a group for a row that stands so far away in it. Only a place on whole pixels with no scale, turn or motion gives the same pixels as records with the sum, all others are nil.
+  defp moved(<<m::binary-16, color::binary-16, x::float-little-32, y::float-little-32, 0::64, time::binary-12, 0::32>>, {u, v}) when m == <<1.0::float-little-32, 0::64, 1.0::float-little-32>> and x == trunc(x) and y == trunc(y),
+    do: <<m::binary, color::binary, x + u::float-little-32, y + v::float-little-32, 0::64, time::binary, 0::32>>
+  defp moved(_, _), do: nil
+
+  # The records of a row where it stands.
+  defp stood(records, {:own, _, place}), do: stood(records, {place, 0, {0, 0}})
+  defp stood(records, {place, 0, {u, v}}),
+    do: for(<<x::float-little-32, y::float-little-32, a::binary-44, _::32, b::binary-24 <- records>>, into: <<>>, do: <<x + u::float-little-32, y + v::float-little-32, a::binary, place::little-32, b::binary>>)
+  # A letter with a color of its own has 0 for its paint.
+  defp stood(records, {place, paint, {u, v}}),
+    do: for(<<x::float-little-32, y::float-little-32, a::binary-44, _::32, own::little-32, b::binary-20 <- records>>, into: <<>>, do: <<x + u::float-little-32, y + v::float-little-32, a::binary, place::little-32, own * paint::little-32, b::binary>>)
 
   @doc false
   # The same fonts, and an image with no letter in it.

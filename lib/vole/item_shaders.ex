@@ -3,6 +3,7 @@ defmodule Vole.ItemShaders do
   # The shaders that draw all items (`Vole.Items`). Each `Item` is one rectangle on the screen, and there are these ways to fill it:
   #
   # - `:plain`, `vertex/1` and `fragment/2`: a formula. `kind` says which one.
+  # - `:part`, `piece/1` and `part/2`: a part of an image that has smaller copies. All that is the same in the whole image comes from its corners.
   # - `:area`, `shape/1` and `area/2`: the area that a path covers in each pixel. It is right when no part of the path lies over another one.
   # - `:full`, `whole/1` and `full/2`: both of these in one shader, with clips and paints. In a path whose parts can lie over each other it counts 512 points in the pixel.
   # - `:sum`: `edge/1` and `add/1` add the area of each curve into an image, and `summed/1` and `sum/2` read it, with clips. See `Vole.Sums`.
@@ -22,7 +23,7 @@ defmodule Vole.ItemShaders do
   @all 0xFFFFFFFF
   @round 2 * :math.pi()
 
-  # `rect` of a path has only the place of its point 0. `what` is the number of a shape, for an image that of the `Paint` with its nine parts, and 0 for all others. `paint` is the number of a `Paint`, and 0 is none. `sampler` is only for triangles. `kind` 7 is a path, and 8 is an image, which `read` reads.
+  # `rect` of a path has only the place of its point 0. `what` is the number of a shape, for an image that of the `Paint` with its nine parts, and 0 for all others. `paint` is the number of a `Paint`, and 0 is none. `sampler` is for triangles, and for an image it is 0, or 1 with `filter: :cubic`, or 2 when its pixels are floats too. `kind` 7 is a path, 8 is an image, which `read` reads, and 9 is the shadow of a box with four radii.
   defgpustruct Item, rect: vec4, a: vec4, color: vec4, kind: u32, place: u32, paint: u32, what: u32, sampler: u32, b: f32, image: texture2d, read: sampler
   # Where an item stands: x' = m.x * x + m.z * y + at.x and y' = m.y * x + m.w * y + at.y. It starts `from` away and turned by `turn` around `at`, and goes there in `length` microseconds. `clip` is the number of a `Clip`, and 0 is none.
   defgpustruct Place, m: vec4, color: vec4, at: vec2, from: vec2, start: u32, length: u32, clip: u32, turn: f32
@@ -44,6 +45,9 @@ defmodule Vole.ItemShaders do
     time: address(u32), size: vec2, letters: texture2d, edge: sampler, first: u32, moves: u32,
     clips: address(Clip, align: 16), many: address(vec4), shift: vec2, group: u32, pieces: u32, limit: f32, each: u32, paints: address(Paint, align: 16)
   defgpustruct Corner, position: vec4, p: vec3, item: u32, color: vec4
+  # A part of an image. `v` is the place in the image from 0 to 1. `sides` is how many pixels of the screen this one is inside of each side, and `across` has the direction across the left and right one, then the one across the others.
+  # `near` and `far` hold `v` inside of the part in the two copies that the pixel reads, and `level` has the numbers of the copies and how much of the second one shows.
+  defgpustruct Part, position: vec4, v: linear(vec2), sides: linear(vec4), color: flat(vec4), across: flat(vec4), near: flat(vec4), far: flat(vec4), level: flat(vec3), item: u32
   # The frame of a pixel in the path: `box` has half of its width and height, the slope of the side of the pixel, and how much one step down covers.
   defgpustruct Frame, box: vec4, m: vec4, inv: vec4
   defgpustruct Spot, position: vec4, box: flat(vec4), m: flat(vec4), inv: flat(vec4), at: flat(vec2), color: flat(vec4), top: flat(vec2), first: u32, last: u32, curves: u32, entries: u32, even: u32
@@ -155,13 +159,17 @@ defmodule Vole.ItemShaders do
   defshader :vertex, vertex(push :: push(Push)), do: corner(push)
   defgpup corner(push :: Push) do
     n = number(push)
+    {m, at, tint} = stand(push, push.items[n])
+    corner(push, n, m, at, tint)
+  end
+  defgpup corner(push :: Push, n :: u32, m :: vec4, at :: vec2, tint :: vec4) do
     r = push.items[n]
-    {m, at, tint} = stand(push, r)
     # The corners of two triangles: one bit for each of the 6 vertices.
     corner = vec2(0b110010 >>> vertex_index() &&& 1, 0b101100 >>> vertex_index() &&& 1)
     # The room around the rectangle: a box has it in b. A letter needs it only when it is turned, for soft edges.
     pad = case r.kind do
       0 -> vec2(r.b)
+      9 -> vec2(r.b)
       1 -> vec2(if(m.y != 0, do: 1.0, else: 0.0))
       4 -> vec2(1.0)
       2 -> vec2(r.b + 1)
@@ -170,7 +178,7 @@ defmodule Vole.ItemShaders do
       _ -> vec2(r.a.x + r.b + 1)
     end
     p = corner * (r.rect.zw + pad * 2) - pad
-    {v, p, color} = if r.kind < 5 or r.kind == 8 do
+    {v, p, color} = if r.kind < 5 or r.kind >= 8 do
       {turned(m, r.rect.xy + p), vec3(p, if(push.each == 3, do: f32(div(instance_index(), max(push.pieces, 1))), else: 0.0)), r.color}
     else
       {v, p, stop} = triangle(m, r, vertex_index(), corner)
@@ -189,10 +197,15 @@ defmodule Vole.ItemShaders do
     # The places are not exact, so a side that is less than 1/256 beside a whole pixel stands on it.
     if n == 0, do: {all, r.a.xy * all, r.a.zw * all}, else: {all, ceil(r.a.xy * all - 1 / 256), floor(r.a.zw * all + 1 / 256)}
   end
-  defgpup held(r :: Item, v :: vec2, n :: u32) do
+  # Where the middle of a read can stand in copy `n`, so that no pixel beside the part comes in: the corners of this room, from 0 to 1.
+  defgpup room(r :: Item, n :: u32) do
     {all, from, to} = pixels(r, n)
     half = min(vec2(0.5), (to - from) * 0.5)
-    sample(r.image, r.read, clamp(v * all, from + half, to - half) / all, level: f32(n))
+    vec4((from + half) / all, (to - half) / all)
+  end
+  defgpup held(r :: Item, v :: vec2, n :: u32) do
+    hold = room(r, n)
+    sample(r.image, r.read, clamp(v, hold.xy, hold.zw), level: f32(n))
   end
   # The smallest copy of an image for this level that has a whole pixel in the part.
   defgpup fits(r :: Item, level :: f32) do
@@ -208,13 +221,42 @@ defmodule Vole.ItemShaders do
     if near == far, do: held(r, v, far), else: mix(held(r, v, near), held(r, v, far), fract(level))
   end
 
+  # The same as `cut_out/2` without the cubic filter. The matrix says how far the next pixels are, so the corners know the copies and the sides.
+  defshader :vertex, piece(push :: push(Push)) do
+    n = number(push)
+    {m, at, tint} = stand(push, push.items[n])
+    c = corner(push, n, m, at, tint)
+    r = seen(push, push.items[n], c.p.z)
+    p = c.p.xy
+    det = m.x * m.w - m.y * m.z
+    {x, y} = {vec2(m.w, -m.y) / det, vec2(-m.z, m.x) / det}
+    all = vec2(size(r.image))
+    by = (r.a.zw - r.a.xy) * all / r.rect.zw
+    level = min(less(x * by, y * by) * r.b, f32(levels(r.image) - 1))
+    # So near to one copy the other one does not show, and one read is enough.
+    level = if abs(level - round(level)) < 1 / 1024, do: round(level), else: level
+    far = fits(r, level)
+    near = min(u32(level), far)
+    {k, l} = {max(length(vec2(x.x, y.x)), 1.0e-9), max(length(vec2(x.y, y.y)), 1.0e-9)}
+    %Part{position: c.position, v: r.a.xy + p * by / all, sides: vec4(p.x / k, (r.rect.z - p.x) / k, p.y / l, (r.rect.w - p.y) / l), color: c.color, across: vec4(x.x / k, y.x / k, x.y / l, y.y / l),
+      near: room(r, near), far: room(r, far), level: vec3(f32(near), f32(far), if(near == far, do: 0.0, else: fract(level))), item: n}
+  end
+  defshader :fragment, part(at :: Part, push :: push(Push)) do
+    {image, read} = {push.items[at.item].image, push.items[at.item].read}
+    color = sample(image, read, clamp(at.v, at.near.xy, at.near.zw), level: at.level.x)
+    color = if at.level.z == 0, do: color, else: mix(color, sample(image, read, clamp(at.v, at.far.xy, at.far.zw), level: at.level.y), at.level.z)
+    # Most pixels are further inside than half of the diagonal of a pixel, and there no side takes a part of them.
+    over = if min(min(at.sides.x, at.sides.y), min(at.sides.z, at.sides.w)) > 0.7072, do: 1.0, else: sided(at.sides, at.across)
+    at.color * color * over
+  end
+
   defshader :fragment, fragment(corner :: Corner, push :: push(Push)) do
     if push.items[corner.item].kind == 8 do
       r = seen(push, push.items[corner.item], corner.p.z)
       p = corner.p.xy
       {all, by, x, y} = scaled(r, p)
       v = r.a.xy * all + p * by
-      # With a part, this image has no smaller copies, else it takes the way `:full`. No pixel beside the part mixes into it.
+      # With a part, this image has no smaller copies, else it takes the way `:part`. No pixel beside the part mixes into it.
       half = min(vec2(0.5), (r.a.zw - r.a.xy) * all * 0.5)
       v = if whole?(r), do: v, else: clamp(v, r.a.xy * all + half, r.a.zw * all - half)
       corner.color * sample(r.image, r.read, v / all, level: less(x * by, y * by) * r.b) * left(r, p, x, y)
@@ -231,9 +273,28 @@ defmodule Vole.ItemShaders do
     {all, by, x, y} = scaled(r, p)
     level = less(x * by, y * by) * r.b
     v = r.a.xy + p * by / all
-    read = if whole?(r), do: sample(r.image, r.read, v, level: level), else: inside(r, v, min(level, f32(levels(r.image) - 1)))
+    read = cond do
+      # A turn at its own size can give a level a bit over 0.
+      r.sampler != 0 and level < 1 / 256 -> cubic(r, v * all)
+      whole?(r) -> sample(r.image, r.read, v, level: level)
+      true -> inside(r, v, min(level, f32(levels(r.image) - 1)))
+    end
     read * left(r, p, x, y)
   end
+  # The 16 pixels around `v` with the weights of Catmull-Rom, which goes through each pixel. It goes over the pixels at an edge too, so a color is cut to 0 up to its alpha.
+  # Floats can have light over white and colors outside of sRGB, so there only the alpha is cut.
+  defgpup cubic(r :: Item, v :: vec2) do
+    from = floor(v - 0.5)
+    {x, y} = {weights(v.x - 0.5 - from.x), weights(v.y - 0.5 - from.y)}
+    all = vec2(size(r.image))
+    color = for i <- 0..15, reduce: vec4(0.0) do
+      sum -> sum + held(r, (from + vec2(i &&& 3, i >>> 2) - 0.5) / all, 0) * (x[i &&& 3] * y[i >>> 2])
+    end
+    alpha = clamp(color.w, 0, 1)
+    vec4(if(r.sampler == 1, do: clamp(color.xyz, vec3(0.0), vec3(alpha)), else: color.xyz), alpha)
+  end
+  # The weights of the pixel before, the two around the place, and the one after, at `t` from 0 to 1 between those two.
+  defgpup weights(t :: f32), do: vec4(((2 - t) * t - 1) * t, (3 * t - 5) * t * t + 2, ((4 - 3 * t) * t + 1) * t, (t - 1) * t * t) * 0.5
   # An image in nine parts. The middle goes from `inv.xy` to `inv.zw` in the item, and from `a.xy` to `a.zw` in the pixels of the image.
   # It is one rectangle, so no line of the ground shows between the parts. Each part keeps to its own pixels. Where two of them meet, the place goes from the last pixel of one
   # to the first pixel of the other inside of one pixel of the screen, so an edge there is soft when the item turns.
@@ -287,21 +348,23 @@ defmodule Vole.ItemShaders do
   defgpup left(r :: Item, p :: vec2, x :: vec2, y :: vec2) do
     {x, y} = {vec2(x.x, y.x), vec2(x.y, y.y)}
     {k, l} = {max(length(x), 1.0e-9), max(length(y), 1.0e-9)}
-    clamp((behind(p.x / k, x / k) + behind((r.rect.z - p.x) / k, x / k) - 1) * (behind(p.y / l, y / l) + behind((r.rect.w - p.y) / l, y / l) - 1), 0, 1)
+    sided(vec4(p.x / k, (r.rect.z - p.x) / k, p.y / l, (r.rect.w - p.y) / l), vec4(x / k, y / l))
   end
+  defgpup sided(d :: vec4, across :: vec4), do: clamp((behind(d.x, across.xy) + behind(d.y, across.xy) - 1) * (behind(d.z, across.zw) + behind(d.w, across.zw) - 1), 0, 1)
   defgpup formula(corner :: Corner, push :: Push) do
     r = push.items[corner.item]
     color = corner.color
     p = corner.p.xy
     {a, b} = {r.a, r.b}
     case r.kind do
-      # A box: a = radius, width of the soft edge. The distance is negative inside.
-      0 ->
+      # A box: a = radius, width of the soft edge.
+      0 -> color * box(p, r.rect.zw, a.x, a.y)
+      # The shadow of a box with four radii: a = those of the top left, top right, bottom right and bottom left corner, b = 1.5 times the width of the soft edge.
+      # Each quarter is that of a box with one radius. None is over half of a side, so on the lines between them the radius does not count, and they meet.
+      9 ->
         half = r.rect.zw * 0.5
-        q = abs(p - half) - half + a.x
-        d = length(max(q, 0)) + min(max(q.x, q.y), 0) - a.x
-        t = clamp(0.5 - d / a.y, 0, 1)
-        color * if(a.y > 1, do: t * t * (3 - 2 * t), else: t)
+        round = if p.y < half.y, do: if(p.x < half.x, do: a.x, else: a.y), else: if(p.x < half.x, do: a.w, else: a.z)
+        color * box(p, r.rect.zw, round, b / 1.5)
       # A letter: a = its corners in the image of the letters, from 0 to 1. b = its weight. The one channel stands for all four.
       1 -> color * pow(sample(push.letters, push.edge, mix(a.xy, a.zw, p / r.rect.zw), level: 0).xxxx, b)
       # A line with round ends: a = both ends, b = half its width. One that is thinner than a pixel covers at most its width.
@@ -326,6 +389,15 @@ defmodule Vole.ItemShaders do
         slope = a.y * (a.x * 0.1125 * cos(x * 0.25 + turn) * sin(x + turn * 6) + tall * cos(x + turn * 6))
         color * (clamp(b + 0.5 - abs(p.y - y) / sqrt(1 + slope * slope), 0, 1) * clamp(min(p.x, r.rect.z - p.x) + 0.5, 0, 1))
     end
+  end
+
+  # How much of a box with round corners a pixel shows. The distance is negative inside.
+  defgpup box(p :: vec2, size :: vec2, radius :: f32, soft :: f32) do
+    half = size * 0.5
+    q = abs(p - half) - half + radius
+    d = length(max(q, 0)) + min(max(q.x, q.y), 0) - radius
+    t = clamp(0.5 - d / soft, 0, 1)
+    if(soft > 1, do: t * t * (3 - 2 * t), else: t)
   end
 
   # ---- Paths. One curve is a quadratic one that goes one way in x and in y.

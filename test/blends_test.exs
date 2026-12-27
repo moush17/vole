@@ -21,6 +21,7 @@ defmodule BlendsTest do
   @star for({n, i} <- Enum.with_index([0, 2, 4, 1, 3]), do: {if(i == 0, do: :from, else: :line), {60 + 55 * :math.sin(n * 1.2566), 62 - 55 * :math.cos(n * 1.2566)}})
 
   setup do
+    Vole.TestSetup.no_demo()
     {:ok, _} = start_supervised(%{id: S, start: {Supervisor, :start_link, [[], [strategy: :one_for_one, name: BlendsTest.S]]}, type: :supervisor})
     if !@skip, do: {:ok, _} = Vole.open(supervisor: BlendsTest.S, window: false, size: @size, layer: System.get_env("VOLE_LAYER") == "1", fonts: %{})
     :ok

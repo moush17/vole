@@ -107,7 +107,7 @@ defmodule ManyTest do
       far = fn a, b -> Enum.zip_reduce(:binary.bin_to_list(a), :binary.bin_to_list(b), 0, fn a, b, m -> max(m, abs(a - b)) end) end
       places = for i <- 0..8, do: {15 + rem(i, 3) * 30, 15 + div(i, 3) * 30, i * 0.7, 0.8 + i * 0.2, Enum.at(parts ++ [nil], rem(i, 5)), if(i != 4, do: Enum.at(["ffffff", "ffffff80", "ffffff40"], rem(i, 3)))}
       bytes = fn places -> [{_, _, %{data: data}}] = Drawing.make([{:many, {:image, -8, -8, 16, 16, hd(places) |> elem(6), []}, Enum.map(places, &Tuple.delete_at(&1, 6)), []}]).pieces; data end
-      for mipmaps <- [false, true], filter <- [:linear, :nearest], clip <- [[], [clip: {:rect, 5, 5, 90, 90, radius: 20}]] do
+      for mipmaps <- [false, true], filter <- [:linear, :nearest, :cubic], clip <- [[], [clip: {:rect, 5, 5, 90, 90, radius: 20}]] do
         image = Card.image({16, 16, pixels}, mipmaps: mipmaps)
         item = &{:image, -8, -8, 16, 16, image, [filter: filter, alpha: 0.9 * &2] ++ if(&1, do: [part: &1], else: [])}
         one = for {x, y, turn, scale, part, color} <- places, do: {:group, [at: {x, y}, turn: turn, scale: scale], [item.(part, case color do "ffffff80" -> 128 / 255; "ffffff40" -> 64 / 255; _ -> 1 end)]}

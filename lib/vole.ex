@@ -155,8 +155,16 @@ defmodule Vole do
     end
   end
   defp start(nil, _), do: raise(ArgumentError, "the first Vole.open needs supervisor:, the pid or the name of a supervisor of your program. {:ok, pid} = Supervisor.start_link([], strategy: :one_for_one) starts one")
+  # The modules that `Vole` and a picture with text, a path, a shadow and an image need. Loaded together they cost less than one by one. A release has them all at its start, and then this does nothing.
+  @first for n <- ~w(Arena Blends Card Card.Desk Card.Memory Card.Passes Drawing Emoji Exif Filters Font Font.Glyf Font.Vary Helpers ItemShaders ItemShaders.Item ItemShaders.LayerPush ItemShaders.LinePush ItemShaders.Paint
+    ItemShaders.Place ItemShaders.Push ItemShaders.Stop ItemShaders.Sum Items Layers Leftover Letters Paint Paints Path Path.Stroke Png Profile Raster Screen Shader Shader.Type Sums Text Text.Fonts Text.Index Text.Layout Text.Runs Text.Shape
+    Text.Unicode TitleBar Units Vk Vk.Call Vk.Commands Vk.Const Vk.Door Vk.Layout Vk.Pack), do: Module.concat(Vole, n)
   # The supervisor takes one call after the other, so two callers at the same moment get the same process.
-  defp start(supervisor, opts), do: with(true <- supervisor?(supervisor), pid when is_pid(pid) <- start(supervisor, Helpers, []), do: start(supervisor, Vole, opts))
+  defp start(supervisor, opts) do
+    supervisor?(supervisor)
+    :code.ensure_modules_loaded(@first)
+    with(pid when is_pid(pid) <- start(supervisor, Helpers, []), do: start(supervisor, Vole, opts))
+  end
   # Another process would never answer, or end.
   defp supervisor?(given) do
     pid = if is_pid(given), do: given, else: (try do GenServer.whereis(given) rescue _ -> nil end)
@@ -768,6 +776,7 @@ defmodule Vole do
   - An image needs its card, see `Vole.Card.image/2`, and has the format `:rgba8` or `:bgra8`. All else needs no card and no `open/1`.
   - These raise an `ArgumentError`: a wave, a sweep gradient, a gradient between two circles that touch with `extend: :repeat` or `:mirror`, `shadow:`, `filter:`, `behind:`, a `matrix:` with 16 numbers, clear `:triangles`, places of `:many` in a buffer, a color that is not white for a place of `:many` with an image or an emoji, each color for one with a gradient or clear `:triangles`, and the blends that are not in this list:
     `:multiply`, `:screen`, `:overlay`, `:darken`, `:lighten`, `:color_dodge`, `:color_burn`, `:hard_light`, `:soft_light`, `:difference`, `:exclusion`, `:hue`, `:saturation`, `:color`, `:luminosity`. `picture/3` and `Vole.Card.image/2` can make an image of such an item.
+  - A group with `link:` opens an address with a click, see `Vole.Items`.
   - A file has at most 256 MB of paths and images before they are packed, a page at most 14,400 points on a side, 1,048,576 letters, and as many images at places of `:many`. One with `slice:` is up to nine images.
   """
   def pdf(pages, opts \\ [])
@@ -793,6 +802,7 @@ defmodule Vole do
   - An image needs its card, see `Vole.Card.image/2`, and has the format `:rgba8` or `:bgra8`. The file has it as a PNG. All else needs no card and no `open/1`.
   - These raise an `ArgumentError`: a wave, a sweep gradient, a gradient between two circles that touch or when none is inside of the other, the filters `:colors` and `:shader`, `behind:`, a `matrix:` with 16 numbers, `:triangles` that are clear or have more than one color, places of `:many` in a buffer, a color that is not white for a place of `:many` with an image or an emoji, each color for one with a gradient or clear `:triangles`, and the blends that `pdf/2` does not have.
     `picture/3` and `Vole.Card.image/2` can make an image of such an item.
+  - A group with `link:` opens an address with a click, see `Vole.Items`.
   - The file has no script and no address of another file. The strings of the items, `title:` and `lang:` can come from a stranger: they stay text, and a character that XML forbids becomes U+FFFD.
   - A file has at most 256 MB of paths and images, a side of at most 14,400, and 1,048,576 letters. For images at places of `:many`, the limit of `pdf/2` is true here too.
 
@@ -1281,7 +1291,9 @@ defmodule Vole do
     {image, new} ->
       {pic, new} = pop_in(new.windows.main.pics[:picture])
       new = letters(new, image, st)
-      {answer, new} = with({:ok, done} <- tried(fn -> picture(new, pic, size, how) end), do: done, else: (error -> {error, new}))
+      # The card has all of them for another format, see `unmade/2`.
+      {made, new} = if(elem(how, 0) == own_format(), do: made(new, pic), else: {:ok, new})
+      {answer, new} = with(:ok <- made, {:ok, done} <- tried(fn -> picture(new, pic, size, how) end), do: done, else: (error -> {error, new}))
       {:reply, answer, %{new | arena: Arena.release(new.arena, pic.shapes)}}
   end
   def handle_call({:subscribe, name, pid}, _, st) do
@@ -1896,7 +1908,7 @@ defmodule Vole do
     # A place keeps its motion, and the clock of the card comes back to the same time after 71 minutes. So the picture is drawn again without its motions
     # when the last one ended, and then the frame thread can sleep.
     if left > 0, do: Process.send_after(self(), {:over, name, pid, mark}, div(left, 1000) + 2)
-    pic = %{came: came, layer: layer, drawing: drawing, pieces: pieces, places: drawing.places, clips: drawing.clips, paints: drawing.paints, stops: drawing.stops, shapes: drawing.shapes, images: drawing.images, sums: drawing.sums, layers: drawing.layers, until: drawing.until, moves: drawing.wave or left > 0, mark: mark, rows: kept.rows}
+    pic = %{came: came, layer: layer, drawing: drawing, pieces: pieces, places: kept.places, clips: drawing.clips, paints: drawing.paints, stops: drawing.stops, shapes: drawing.shapes, images: drawing.images, sums: drawing.sums, layers: drawing.layers, until: drawing.until, moves: drawing.wave or left > 0, mark: mark, rows: kept.rows}
     # The new paths first, so what both pictures have stays.
     arena = st.arena |> Arena.hold(pic.shapes) |> Arena.release(if(old, do: old.shapes, else: []))
     put_in(%{st | items: kept, letters: letters ++ st.letters, arena: arena}.windows[name].pics[pid], pic)
@@ -2021,6 +2033,7 @@ defmodule Vole do
     below = if(is_function(scene), do: &Layers.over/1, else: & &1)
     pics = w.pics |> Map.values() |> Enum.map(&(&1 |> ready.() |> below.() |> seen(w.chain.size))) |> Enum.sort_by(&{&1.layer, &1.came})
     {st, pics} = sums(st, name, pics, w.chain.size)
+    st = Paint.made(st, pics)
     {st, {bytes, draws}} = layers(st, name, w.chain.size, &Paint.bytes(pics, st.arena, now(), w.chain.size, st.card.most, &1))
     b = Screen.buffer(st.screen, max(byte_size(bytes), 16))
     Door.poke(b.host, bytes)
@@ -2383,6 +2396,14 @@ defmodule Vole do
   defp errno(n) when n in [32, 104], do: "the compositor is gone"
   defp errno(71), do: "it says that Vole made a mistake"
   defp errno(n), do: "errno #{n}"
+  # The pipelines of a picture. A card that is new after a loss has none of them, so they are made there again. An exit goes on, as in `window_and_images/2`.
+  defp made(st, pic) do
+    on_card(st, &Paint.made(&1, [pic]))
+  rescue
+    e -> {{:error, :error, e, __STACKTRACE__}, st}
+  else
+    new -> if(new.screen.id == st.screen.id, do: {:ok, new}, else: made(new, pic))
+  end
   # What the failed work made itself goes with the lost device.
   defp again(st, why) do
     :logger.warning("the card lost this program, all of it is made again: #{why}")

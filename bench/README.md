@@ -27,22 +27,23 @@ What each side does in its own way:
 - The package of Skia has no way to say the direction of a paragraph, so a character of Unicode in the text says it.
 - The PNG of Vole has 3 bytes for a pixel and no filter in its rows. The other two choose a filter for each row.
 
-Measured on 2026-12-26 on Linux with a processor of 12 threads, held to 3 of them, `LP_NUM_THREADS=2` and `ERL_FLAGS="+S 2:2"`. Other programs ran on this computer, so each number has its spread. Vole of this tree with Elixir 1.20.5, OTP 28 and Mesa 25.2.8 (llvmpipe). skia-python 144.1 with its raster backend. Cairo 1.18.0, Pango 1.52.1 and pycairo 1.25.1. Python 3.12.3. The middle, and the lowest to the highest:
+Measured on 2026-12-27 on Linux with a processor of 12 threads, held to 3 of them, `LP_NUM_THREADS=2` and `ERL_FLAGS="+S 2:2"`. Other programs ran on this computer, so each number has its spread. Vole of this tree with Elixir 1.20.5, OTP 28 and Mesa 25.2.8 (llvmpipe). skia-python 144.1 with its raster backend. Cairo 1.18.0, Pango 1.52.1 and pycairo 1.25.1. Python 3.12.3. The middle, and the lowest to the highest:
 
 | PNG | New program to its file, ms | 100th picture in a server, ms | build / draw / file, ms | Memory, 1 picture / 100, MB | Bytes | Lines |
 |---|---|---|---|---|---|---|
-| Vole | 2059 (1922 to 2434) | 486 (475 to 551) | 8 / 297 / 180 | 470 / 620 | 1,114,338 | 90 |
-| Skia | 715 (631 to 940) | 327 (326 to 335) | 0 / 53 / 274 | 75 / 85 | 1,183,292 | 145 |
-| Cairo | 916 (718 to 1090) | 232 (220 to 233) | 0 / 33 / 200 | 77 / 77 | 1,072,000 | 192 |
+| Vole | 1533 (1419 to 1694) | 439 (437 to 450) | 7 / 270 / 163 | 435 / 578 | 1,114,338 | 90 |
+| Skia | 562 (553 to 625) | 311 (296 to 340) | 0 / 50 / 262 | 75 / 85 | 1,183,292 | 145 |
+| Cairo | 619 (603 to 716) | 224 (220 to 243) | 0 / 32 / 191 | 76 / 77 | 1,072,000 | 192 |
 
 | PDF | New program to its file, ms | 100th picture in a server, ms | Memory, 1 picture / 100, MB | Bytes | Lines |
 |---|---|---|---|---|---|
-| Vole | 1598 (1517 to 1774) | 393 (382 to 416) | 340 / 363 | 1,174,481 | 90 |
-| Skia | 464 (425 to 557) | 146 (137 to 152) | 62 / 72 | 1,302,371 | 145 |
-| Cairo | 607 (548 to 728) | 109 (105 to 110) | 62 / 62 | 1,171,289 | 192 |
+| Vole | 1424 (1216 to 1613) | 314 (310 to 326) | 281 / 305 | 1,174,481 | 90 |
+| Skia | 460 (432 to 571) | 136 (135 to 142) | 62 / 72 | 1,302,371 | 145 |
+| Cairo | 637 (533 to 692) | 103 (100 to 105) | 62 / 62 | 1,171,289 | 192 |
 
 Vole needs the fewest lines, and the most time and memory. The lines of Vole are longer: compare the bytes of the programs too.
 The software driver runs the shaders of a card for each pixel. In an earlier run with 1, 2 and 4 threads, the drawing took 674, 472 and 329 ms.
+The first picture of a program also waits for the driver: 72 ms to make the pipelines that it needs, and then 230 ms to draw in place of 180, from a trace. With an empty cache of Mesa it takes 1.4 s more, because the driver compiles all shaders, so keep the folder `mesa_shader_cache` of the user on a server.
 
 What it does not show: a card, a window, a program in C or C++ with Skia or Cairo, other fonts, a color space other than sRGB, and more than one picture at the same time.
 
@@ -67,28 +68,28 @@ It prints a table, and the picture of frame 60 of each scene stays in the folder
 - A card that waits lowers its clock, and then each frame looks some times as slow. So before each frame the card works for 20 ms, outside of all times. The program of Vole waits for the end of this work, and that of Skia does not: Skia gives its commands in parts, and so the card never waits for the next part. Without that work, the card needed 14 ms for the paths of Skia in place of 1.6.
 - Skia runs with no extra samples and with the dynamic MSAA of Ganesh. The text below takes the faster one for each scene.
 
-Measured on 2026-12-26 on Windows 11 with an NVIDIA GeForce RTX 3090 Ti, driver 621.01, and 4 threads of a desktop processor. Vole of this tree with Elixir 1.20.4 and OTP 29. skia-python 144.1, Ganesh on OpenGL 4.6, Python 3.13.17. The middle and 99 of 100 of 500 frames, each the middle of 3 runs. The middle frames of the three runs differ by 7% at most, or by 0.01 ms:
+Measured on 2026-12-27 on Windows 11 with an NVIDIA GeForce RTX 3090 Ti, driver 621.01, and 4 threads of a desktop processor. Vole of this tree with Elixir 1.20.4 and OTP 29. skia-python 144.1, Ganesh on OpenGL 4.6, Python 3.13.17. The middle and 99 of 100 of 500 frames, each the middle of 3 runs. The middle frames of the three runs differ by 7% at most, or by 0.01 ms:
 
 | Scene | | Make | Draw | Make and draw | Card | Clock in the runs, MHz |
 |---|---|---|---|---|---|---|
-| paths | Vole | 1.16, 1.55 | 1.40, 2.09 | 2.56, 3.59 | 0.87, 0.92 | 2070, 2055, 2040 |
-| paths | Skia | 13.48, 14.48 | 18.96, 20.46 | 32.46, 35.41 | 1.62, 4.78 | 2055, 2055, 2055 |
-| paths | Skia, dynamic MSAA | 21.22, 22.23 | 9.19, 9.64 | 30.40, 31.59 | 1.59, 1.95 | 2055, 2055, 2055 |
-| sprites | Vole | 1.19, 2.06 | 1.28, 1.80 | 2.47, 3.73 | 1.16, 1.17 | 2070, 2055, 2040 |
-| sprites | Skia | 6.84, 8.16 | 0.25, 0.35 | 7.10, 8.51 | 0.22, 0.22 | 2055, 2055, 2040 |
-| sprites | Skia, dynamic MSAA | 6.84, 7.72 | 0.28, 0.38 | 7.12, 8.05 | 0.28, 0.28 | 2055, 2055, 2040 |
-| letters | Vole | 0.55, 0.71 | 0.84, 1.45 | 1.39, 2.12 | 0.16, 0.17 | 2070, 2040, 2040 |
-| letters | Skia | 2.51, 2.81 | 0.32, 0.38 | 2.84, 3.18 | 0.02, 0.03 | 2055, 2040, 2040 |
-| letters | Skia, dynamic MSAA | 2.50, 2.88 | 0.32, 0.41 | 2.82, 3.30 | 0.02, 0.03 | 2055, 2040, 2040 |
-| shadows | Vole | 0.02, 0.02 | 0.78, 1.32 | 0.80, 1.61 | 0.07, 0.08 | 2055, 2040, 2040 |
-| shadows | Skia | 0.30, 0.36 | 0.74, 0.88 | 1.04, 1.23 | 0.07, 0.07 | 2055, 2040, 2040 |
-| shadows | Skia, dynamic MSAA | 0.30, 0.35 | 0.75, 0.91 | 1.05, 1.25 | 0.06, 0.07 | 2055, 2040, 2040 |
-| images | Vole | 2.22, 3.30 | 1.02, 3.35 | 3.24, 5.64 | 0.43, 0.43 | 2055, 2040, 2040 |
-| images | Skia | 10.64, 12.69 | 0.73, 0.88 | 11.37, 13.58 | 0.16, 0.16 | 2055, 2055, 2040 |
-| images | Skia, dynamic MSAA | 10.58, 12.32 | 0.75, 0.93 | 11.33, 13.19 | 0.22, 0.22 | 2055, 2055, 2055 |
-| page | Vole | 0.00, 0.00 | 1.19, 1.75 | 1.19, 1.76 | 0.06, 0.06 | 2055, 2040, 2040 |
-| page | Skia | 0.01, 0.04 | 0.12, 0.22 | 0.14, 0.26 | 0.03, 0.04 | 2055, 2040, 2040 |
-| page | Skia, dynamic MSAA | 0.01, 0.03 | 0.12, 0.18 | 0.14, 0.20 | 0.03, 0.03 | 2040, 2040, 2040 |
+| paths | Vole | 1.16, 1.61 | 1.19, 1.80 | 2.35, 3.27 | 0.87, 0.93 | 2055, 2040, 2040 |
+| paths | Skia | 13.32, 14.07 | 18.88, 20.44 | 32.42, 34.26 | 1.62, 4.71 | 2055, 2040, 2055 |
+| paths | Skia, dynamic MSAA | 20.90, 22.55 | 9.33, 9.83 | 30.21, 31.78 | 1.60, 1.96 | 2055, 2055, 2040 |
+| sprites | Vole | 1.14, 1.50 | 1.01, 1.67 | 2.15, 3.02 | 0.50, 0.50 | 2055, 2040, 2040 |
+| sprites | Skia | 6.76, 7.48 | 0.25, 0.31 | 7.01, 7.77 | 0.22, 0.22 | 2055, 2040, 2040 |
+| sprites | Skia, dynamic MSAA | 6.74, 7.64 | 0.28, 0.37 | 7.03, 7.96 | 0.28, 0.28 | 2055, 2055, 2040 |
+| letters | Vole | 0.55, 0.63 | 0.80, 1.39 | 1.35, 1.94 | 0.16, 0.17 | 2055, 2040, 2040 |
+| letters | Skia | 2.46, 2.75 | 0.32, 0.40 | 2.78, 3.11 | 0.02, 0.03 | 2055, 2040, 2040 |
+| letters | Skia, dynamic MSAA | 2.46, 2.77 | 0.32, 0.39 | 2.79, 3.13 | 0.02, 0.03 | 2040, 2040, 2040 |
+| shadows | Vole | 0.01, 0.02 | 0.79, 1.28 | 0.81, 1.30 | 0.07, 0.08 | 2055, 2040, 2040 |
+| shadows | Skia | 0.30, 0.35 | 0.74, 0.86 | 1.04, 1.22 | 0.07, 0.07 | 2040, 2040, 2040 |
+| shadows | Skia, dynamic MSAA | 0.30, 0.36 | 0.75, 0.85 | 1.05, 1.17 | 0.06, 0.07 | 2040, 2040, 2040 |
+| images | Vole | 2.16, 2.81 | 0.79, 1.46 | 2.93, 3.91 | 0.21, 0.21 | 2055, 2040, 2040 |
+| images | Skia | 10.36, 11.78 | 0.73, 0.83 | 11.08, 12.57 | 0.16, 0.16 | 2055, 2040, 2040 |
+| images | Skia, dynamic MSAA | 10.52, 11.99 | 0.76, 0.92 | 11.28, 12.91 | 0.21, 0.22 | 2055, 2055, 2040 |
+| page | Vole | 0.00, 0.00 | 0.69, 1.28 | 0.69, 1.28 | 0.06, 0.07 | 2055, 2040, 2040 |
+| page | Skia | 0.01, 0.03 | 0.13, 0.19 | 0.14, 0.22 | 0.03, 0.04 | 2040, 2040, 2040 |
+| page | Skia, dynamic MSAA | 0.01, 0.03 | 0.13, 0.22 | 0.14, 0.25 | 0.03, 0.04 | 2040, 2040, 2040 |
 
 How Skia draws the paths, in ms for the program and the card, from a test of its own with 60 frames for each way:
 
@@ -107,7 +108,7 @@ The pictures of the two at frame 60, as the mean difference of a color from 0 to
 
 | Scene | Mean | Over 32 | Where |
 |---|---|---|---|
-| paths | 0.69 | 0.44% | the edges |
+| paths | 0.67 | 0.40% | the edges |
 | sprites | 0.60 | 0.02% | the edges |
 | letters | 2.98 | 3.1% | the edges of the letters. Skia is a little darker and puts a letter on a quarter of a pixel, Vole on its exact place |
 | shadows | 1.09 | 0.00% | the soft part, 19 at most |

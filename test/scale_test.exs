@@ -24,6 +24,7 @@ defmodule Vole.ScaleTest do
   end
 
   setup_all do
+    Vole.TestSetup.no_demo()
     {:ok, supervisor} = Supervisor.start_link([], strategy: :one_for_one)
     {:ok, _} = Vole.open([supervisor: supervisor, size: {240, 180}] ++ if(@window, do: [scale: true], else: [window: false, scale: 1.5]))
     :ok

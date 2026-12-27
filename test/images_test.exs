@@ -37,6 +37,18 @@ defmodule ImagesTest do
   defp logs, do: receive(do: ({:log, text} -> [text | logs()]), after: (0 -> []))
   defp until(check), do: check.() || (Process.sleep(2); until(check))
 
+  test "an image that the card refuses leaves none of its bytes" do
+    sources = fn -> :ets.match(Vole, {{:source, :"$1"}, :_}) end
+    before = sources.()
+    assert_raise ArgumentError, fn -> plain(@red, {100_000, 1}) end
+    assert sources.() == before
+    image = plain(@red)
+    assert length(sources.()) == length(before) + 1
+    :ok = Card.free(image)
+    until(fn -> sources.() == before end)
+    silent()
+  end
+
   defp plain(color, {w, h} \\ {8, 8}, opts \\ []), do: Card.image({w, h, :binary.copy(color, w * h)}, opts)
   # The colors on the screen, and those of a picture of its own.
   defp shown(places), do: with({w, _, pixels} <- Vole.read(), do: for({x, y} <- places, do: (<<r, g, b>> = binary_part(pixels, (y * w + x) * 4, 3); {r, g, b})))
@@ -101,6 +113,43 @@ defmodule ImagesTest do
     silent()
   end
 
+  test "the cubic filter keeps the pixels at the own size, is the formula when it is larger, and :linear when it is smaller" do
+    far = fn a, b -> Enum.zip_reduce(:binary.bin_to_list(a), :binary.bin_to_list(b), 0, fn a, b, most -> max(most, abs(a - b)) end) end
+    pixels = for i <- 0..255, a = Enum.at([255, 255, 128, 0], rem(i * 5, 7) |> min(3)), into: <<>>, do: <<div(rem(i * 97, 256) * a, 255), div(rem(i * 41, 256) * a, 255), if(rem(i, 3) == 0, do: a, else: 0), a>>
+    for opts <- [[], [mipmaps: true]], a = Card.image({16, 16, pixels}, opts), part <- [[], [part: {3, 2, 7, 9}]] do
+      {w, h} = if(part == [], do: {16, 16}, else: {7, 9})
+      draw = fn w, h, o -> Vole.picture([{:image, 4, 3, w, h, a, o ++ part}], {40, 40}, clear: "00000000") end
+      assert draw.(w, h, filter: :cubic) == draw.(w, h, [])
+      assert far.(draw.(w / 2, h / 2, filter: :cubic), draw.(w / 2, h / 2, [])) <= 1
+      assert far.(draw.(w * 2, h * 2, filter: :cubic), draw.(w * 2, h * 2, [])) > 10
+    end
+    # A 4 x 4 part, 8 times as large. The pixels beside the part are held at its edge.
+    at = fn x, y -> (<<r, g, b, a>> = binary_part(pixels, ((y |> max(0) |> min(3)) + 5) * 64 + ((x |> max(0) |> min(3)) + 6) * 4, 4); [r, g, b, a]) end
+    weight = fn d -> if(d < 1, do: 1.5 * d ** 3 - 2.5 * d ** 2 + 1, else: if(d < 2, do: -0.5 * d ** 3 + 2.5 * d ** 2 - 4 * d + 2, else: 0)) end
+    want = for y <- 0..31, x <- 0..31, {u, v} = {(x + 0.5) / 8 - 0.5, (y + 0.5) / 8 - 0.5}, into: <<>> do
+      reads = for j <- (floor(v) - 1)..(floor(v) + 2), i <- (floor(u) - 1)..(floor(u) + 2), do: Enum.map(at.(i, j), &(&1 * weight.(abs(u - i)) * weight.(abs(v - j))))
+      [r, g, b, a] = Enum.zip_with(reads, &Enum.sum/1)
+      a = a |> max(0) |> min(255)
+      for c <- [b, g, r, a], into: <<>>, do: <<c |> max(0) |> min(a) |> round()>>
+    end
+    four = Card.image({4, 4, for(y <- 0..3, x <- 0..3, into: <<>>, do: :binary.list_to_bin(at.(x, y)))})
+    for item <- [{:image, 0, 0, 32, 32, four, filter: :cubic}, {:image, 0, 0, 32, 32, Card.image({16, 16, pixels}, mipmaps: true), filter: :cubic, part: {6, 5, 4, 4}}] do
+      assert far.(Vole.picture([item], {32, 32}, clear: "00000000"), want) <= 2
+    end
+    # A file has no word for it, so there it is a smooth image.
+    file = fn f -> with(items <- [{:image, 0, 0, 32, 32, four, filter: f}], do: {Vole.pdf([{items, {32, 32}}]), Vole.svg(items, {32, 32})}) end
+    assert file.(:cubic) == file.(:linear) and file.(:cubic) != file.(:nearest)
+    # A pixel costs 16 reads and what `:full` costs, so a stranger cannot ask for more than the limit.
+    huge = List.duplicate({:image, 0, 0, 4000, 4000, four, filter: :cubic}, 30)
+    assert_raise ArgumentError, ~r/asks too much of the card/, fn -> Drawing.make(huge, size: {4000, 4000}) end
+    assert Drawing.make(tl(tl(huge)), size: {4000, 4000})
+    # Light over white stays in an image of floats.
+    light = Card.image({2, 1, for(v <- [4.0, 1.0, -0.25, 1.0, 1.0, 2.0, 0.5, 1.0], into: <<>>, do: <<v::float-little-16>>)}, format: :rgba16f)
+    seen = for <<v::float-little-16 <- Vole.picture([{:image, 0, 0, 2, 1, light, filter: :cubic}], {2, 1}, format: :rgba16f)>>, do: v
+    for {a, b} <- Enum.zip(seen, [4.0, 1.0, -0.25, 1.0, 1.0, 2.0, 0.5, 1.0]), do: assert_in_delta(a, b, 0.01)
+    silent()
+  end
+
   test "no pixel beside a part comes in from the smaller copies" do
     # Red in the part and green beside it. No side of the part stands on a pixel of a smaller copy.
     for {x, y, w, h} = part <- [{33, 0, 30, 30}, {33, 17, 30, 29}, {21, 9, 1, 40}, {5, 7, 3, 3}] do
@@ -111,6 +160,26 @@ defmodule ImagesTest do
         assert {part, size, o, for(<<_, g, _, _ <- all>>, reduce: 0, do: (most -> max(most, g)))} == {part, size, o, 0}
         assert for(<<_, _, r, _ <- all>>, reduce: 0, do: (most -> max(most, r))) == 255
       end
+    end
+    silent()
+  end
+
+  test "a part at many places has a way of its own, and looks as in the way :full" do
+    # Each part has another color at its sides than the pixels beside it. No side of the second one stands on a pixel of a smaller copy.
+    pixels = for j <- 0..63, i <- 0..63, into: <<>>, do: <<rem(i * 37, 256), rem(j * 53, 256), rem((i + j) * 11, 256), if(rem(div(i, 8) + div(j, 8), 3) == 0, do: 90, else: 255)>>
+    a = Card.image({64, 64, pixels}, mipmaps: true)
+    size = {400, 300}
+    places = for i <- 0..199, do: {rem(i * 83, 400) + 0.3, rem(i * 59, 300) + 0.6, i * 0.37, Enum.at([1, 0.5, 0.3, 0.13, 1.7, -0.8, 0.51], rem(i, 7))}
+    floats = &for(v <- &1, into: <<>>, do: <<v::float-little-32>>)
+    whole = for {x, y, turn, scale} <- places, into: <<>>, do: floats.([x, y, turn, scale])
+    own = for {{x, y, turn, scale}, i} <- Enum.with_index(places), into: <<>>, do: floats.([x, y, turn, scale] ++ if(rem(i, 5) == 0, do: [0, 0, 0, 0], else: [rem(i, 30), rem(i, 11), 1 + rem(i, 34), 20]) ++ [1, 0.5, 1, 0.75])
+    for {part, many} <- [{{32, 0, 32, 32}, [whole, []]}, {{21, 9, 13, 40}, [whole, []]}, {{0, 0, 32, 32}, [own, [own: true]]}], opts <- [[], [alpha: 0.6, scale: {1.4, 0.6}, turn: 0.2]] do
+      items = [{:rect, 0, 0, 400, 300, fill: "204060"}, List.to_tuple([:many, {:image, -16, -12, 32, 24, a, [part: part] ++ opts} | many])]
+      clipped = [{:group, [clip: {:rect, -10, -10, 500, 500}], items}]
+      assert {[:plain, :part], [:full, :full]} = {Enum.map(Drawing.make(items).pieces, &elem(&1, 0)), Enum.map(Drawing.make(clipped).pieces, &elem(&1, 0))}
+      {one, two} = {Vole.picture(items, size), Vole.picture(clipped, size)}
+      most = Enum.zip_reduce(:binary.bin_to_list(one), :binary.bin_to_list(two), 0, &max(abs(&1 - &2), &3))
+      assert {part, opts, most} == {part, opts, min(most, 2)}
     end
     silent()
   end
@@ -143,9 +212,9 @@ defmodule ImagesTest do
     images = [free, b, %Image{id: b.id, slot: 0}, %Image{id: nil}, %Image{id: "x", name: {1}}, %Image{id: 4_000_000_000, slot: 3}, %{id: a.id}, nil, 1, Card.image({4, 4}, format: :depth)]
     for i <- images, item <- [{:image, 0, 0, 9, 9, i, []}, {:rect, 0, 0, 9, 9, fill: {:image, i, []}}, {:line, {0, 0}, {9, 9}, 2, {:image, i, []}}, {:many, {:image, 0, 0, 9, 9, i, []}, [{0, 0}], []}], do: assert_raise(ArgumentError, fn -> Vole.show([item]) end)
     parts = [{0, 0, 9, 8}, {-1, 0, 2, 2}, {0, 0, 0, 1}, {0, 0, 1, -1}, {8, 0, 1, 1}, {0, 0, 1}, {0, nil, 1, 1}, {1.0e300, 0, 1, 1}, :all]
-    for o <- [[filter: :cubic], [alpha: 2], [alpha: -0.1], [alpha: nil], [no: 1], [turn: "1"], [scale: 1.0e300], :no] ++ for(p <- parts, do: [part: p]), do: assert_raise(ArgumentError, fn -> Vole.show([{:image, 0, 0, 9, 9, a, o}]) end)
+    for o <- [[filter: :cubic, slice: {1, 1, 1, 1}], [filter: :lanczos], [alpha: 2], [alpha: -0.1], [alpha: nil], [no: 1], [turn: "1"], [scale: 1.0e300], :no] ++ for(p <- parts, do: [part: p]), do: assert_raise(ArgumentError, fn -> Vole.show([{:image, 0, 0, 9, 9, a, o}]) end)
     for {w, h} <- [{-1, 5}, {5, nil}, {1.0e300, 5}, {5, 1.0e12}], do: assert_raise(ArgumentError, fn -> Vole.show([{:image, 0, 0, w, h, a, []}]) end)
-    for o <- [[extend: :clamp], [filter: nil], [part: {0, 0, 1, 1}], [at: 1], [matrix: {1, 2}], [scale: 1.0e300], :no], do: assert_raise(ArgumentError, fn -> Vole.show([{:rect, 0, 0, 9, 9, fill: {:image, a, o}}]) end)
+    for o <- [[extend: :clamp], [filter: nil], [filter: :cubic], [part: {0, 0, 1, 1}], [at: 1], [matrix: {1, 2}], [scale: 1.0e300], :no], do: assert_raise(ArgumentError, fn -> Vole.show([{:rect, 0, 0, 9, 9, fill: {:image, a, o}}]) end)
     # Only the id of a handle counts, so a wrong number of the table reads nothing else.
     green = plain(@green)
     near(drawn([{:image, 0, 0, 50, 50, %Image{id: a.id, slot: green.slot, format: :r8}, []}, {:rect, 60, 0, 50, 50, fill: {:image, %Image{id: a.id, slot: 60_000}, extend: :repeat}}], [{20, 20}, {80, 20}]), [{255, 0, 0}, {255, 0, 0}])

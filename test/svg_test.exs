@@ -22,6 +22,14 @@ defmodule SvgTest do
     assert bytes == page(items)
   end
 
+  test "a rectangle with a radius for each corner is its path, also as a clip" do
+    path = [from: {30, 20}, line: {70, 20}, line: {70, 52}, arc: {{62, 52}, 8, 0, :math.pi() / 2}, line: {10, 60}, line: {10, 40}, arc: {{30, 40}, 20, :math.pi(), :math.pi() * 1.5}, close: true]
+    assert page([{:rect, 10, 20, 60, 40, fill: @black, radius: {20, 0, 8, 0}}]) == page([{:path, path, fill: @black}])
+    all = [{:rect, 0, 0, 200, 100, fill: @black}]
+    assert page([{:group, [clip: {:rect, 10, 20, 60, 40, radius: {20, 0, 8, 0}}], all}]) == page([{:group, [clip: {:path, path, []}], all}])
+    assert page([{:rect, 10, 20, 60, 40, fill: @black, radius: {9, 9, 9, 9}}]) == page([{:rect, 10, 20, 60, 40, fill: @black, radius: 9}])
+  end
+
   test "no string of a stranger ends its element" do
     bad = "</text></title><script>x</script> \" onload=\"x ]]> &#0; & \0\x0B" <> <<0xFFFE::utf8>>
     font = Vole.Text.font!(@font)
@@ -74,6 +82,28 @@ defmodule SvgTest do
     assert page([{:group, [clip: square.(50)], [{:group, [opacity: 0.9999999], [rect, blend.([])]}]}]) =~ ~r|<g clip-path="[^"]+">\n<g opacity="1" style="isolation:isolate">|
     # So can a page of HTML around the file keep its colors.
     assert page([]) =~ ~r/<svg [^>]*style="isolation:isolate">/
+  end
+
+  test "a link stands around its items, and a blend in it finds what is below its clip" do
+    {rect, square} = {{:rect, 0, 0, 90, 90, fill: @black}, &{:rect, 0, 0, &1, &1}}
+    bytes = page([{:group, [link: ~s|https://example.org/?a=1&b="><script>|, at: {5, 5}], [rect]}])
+    assert bytes =~ ~s|<a xlink:href="https://example.org/?a=1&amp;b=&quot;&gt;&lt;script&gt;"><path d="M5 5L95 5L95 95L5 95Z" fill="none" pointer-events="all"/>\n<path |
+    assert names(bytes) == ~w(svg a path path)
+    # A rectangle of its own comes over the items, and only this one is the link.
+    bytes = page([{:group, [link: {"https://a", {0, 0, 9, 5}}, at: {20, 0}, turn: :math.pi() / 2], [rect]}])
+    assert names(bytes) == ~w(svg path a path) and bytes =~ ~s|<path d="M20 0L20 9L15 9L15 0Z" fill="none"|
+    for wrong <- ["javascript:alert(1)", "data:text/html,x"], do: assert_raise(ArgumentError, fn -> page([{:group, [link: wrong], [rect]}]) end)
+    # Without the link and its place, the file is the same: with a blend in a clip, in two clips, and beside a link that has none.
+    bare = &Regex.replace(~r{<a [^>]*><path [^>]*/>\n|</a>\n}, &1, "")
+    link = &{:group, [link: "https://a"] ++ &1, &2}
+    blend = {:group, [blend: :multiply], [rect]}
+    for {with_link, without} <- [{link.([], [rect, blend]), [rect, blend]}, {link.([clip: square.(40)], [blend]), {:group, [clip: square.(40)], [blend]}}, {link.([blend: :multiply], [rect]), blend}, {link.([], [rect]), rect}] do
+      clipped = &page([rect, {:group, [clip: square.(50)], [&1]}])
+      assert bare.(clipped.(with_link)) == clipped.([without])
+      assert clipped.(with_link) =~ "<a "
+    end
+    # The place of the link has the clip too.
+    assert page([{:group, [clip: square.(50)], [link.([], [blend])]}]) =~ ~r|pointer-events="all" clip-path="url|
   end
 
   test "a text at the places of a :many is there with all of its rows, as letters and as words" do

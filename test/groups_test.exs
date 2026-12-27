@@ -58,6 +58,23 @@ defmodule GroupsTest do
     end
   end
 
+  test "a link changes nothing in a picture, and a wrong one raises there too" do
+    items = &[@dot, {:group, &1 ++ [turn: 1, opacity: 0.5, mask: [@dot]], [@dot, @dot]}, @dot]
+    [plain, linked] = for opts <- [[], [link: "HTTPS://example.org/"]], do: Drawing.make(items.(opts), now: 0) |> Map.take([:pieces, :places, :clips])
+    assert plain == linked
+    link = &{:group, [link: "https://example.org/"], &1}
+    # Beside each other, and beside a mask, they are right.
+    assert Drawing.make([link.([@dot]), {:group, [mask: [@dot], clip: {:path, [from: {0, 0}, line: {9, 0}, line: {0, 9}], []}], [link.([@dot])]}, link.([])])
+    flat = List.to_tuple(for i <- 0..15, do: if(rem(i, 5) == 0, do: 1, else: 0))
+    for more <- [[], [scale: 0], [opacity: 0], [filter: [blur: 1]], [matrix: flat], [clip: {:path, [from: {0, 0}, line: {9, 0}, line: {0, 9}], []}]] do
+      assert_raise ArgumentError, ~r/cannot stand in another link/, fn -> Drawing.make([{:group, [link: "https://example.org/"] ++ more, [[{:group, [], [link.([@dot])]}]]}]) end
+      assert_raise ArgumentError, ~r/cannot stand in a mask/, fn -> Drawing.make([{:group, [mask: [{:group, [], [link.([@dot])]}]] ++ more, [@dot]}]) end
+    end
+    for wrong <- ["javascript:alert(1)", " https://a", "https://a b", "https://a\n", "https://é", <<"https://", 255>>, "https://a\x7F", "//a", "", false, {"javascript:x", {0, 0, 1, 1}}, {"https://a", {0, 0, -1, 1}}, {"https://a", 5}] do
+      assert_raise ArgumentError, fn -> Drawing.make([{:group, [link: wrong], [@dot]}]) end
+    end
+  end
+
   test "a color has 6 or 8 digits, large or small, and else the error shows it" do
     color = fn hex -> [{:plain, bytes}] = Drawing.make([{:circle, 9, 9, 9, fill: hex}]).pieces; binary_part(bytes, 32, 16) end
     assert color.("0aF19c") == color.("0AF19CFF") and color.("0aF19c80") == for(v <- [0x0A * 0x80 / 65025, 0xF1 * 0x80 / 65025, 0x9C * 0x80 / 65025, 0x80 / 255], into: <<>>, do: <<v::float-little-32>>)

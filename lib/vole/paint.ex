@@ -30,7 +30,7 @@ defmodule Vole.Paint do
     {edge, st} = Desk.sampler(st, filter: :linear, wrap: :clamp, compare: nil)
     {letters, st} = letters(st)
     {sums, st} = Desk.internal(st, @none, :r16f, [])
-    ways = %{plain: {ItemShaders.vertex(), ItemShaders.fragment()}, area: {ItemShaders.shape(), ItemShaders.area()}, full: {ItemShaders.whole(), ItemShaders.full()},
+    ways = %{plain: {ItemShaders.vertex(), ItemShaders.fragment()}, part: {ItemShaders.piece(), ItemShaders.part()}, area: {ItemShaders.shape(), ItemShaders.area()}, full: {ItemShaders.whole(), ItemShaders.full()},
       edges: {ItemShaders.edge(), ItemShaders.add()}, line: {ItemShaders.joint(), ItemShaders.add()}, sum: {ItemShaders.summed(), ItemShaders.sum()}, dyed: {ItemShaders.dyed(), ItemShaders.dye()},
       add: {ItemShaders.whole(), ItemShaders.full()}, screen: {ItemShaders.whole(), ItemShaders.full()}, mix: {ItemShaders.laid(), Blends.mix()}, copy: {ItemShaders.laid(), ItemShaders.layer()},
       blur: {Filters.cover(), Filters.blur()}, colors: {Filters.cover(), Filters.colors()}}
@@ -41,14 +41,30 @@ defmodule Vole.Paint do
     end)
     last = if(Vole.wide?(), do: check!([{:render, [{:draw, Shown.all(), Shown.shown(), count: 6, push: [<<0::64>>]}]}]), else: [])
     last = for p <- last, format <- [:bgra8, :rgba16f, :rgb10a2], do: {format, hd(onto([p], format))}
-    st = Desk.pipelines!(st, list ++ Keyword.values(last))
     all = Enum.zip(Map.keys(ways), list)
+    # A pipeline that comes late stops a frame, so a window has all of them now. Without a window each one comes with the first picture that needs it, see `made/2`.
+    now = if(st.opts[:window], do: all, else: [])
+    st = Desk.pipelines!(st, Keyword.values(now ++ last))
     # What `Vole.Card.stats/0` leaves out, also the ways of the other format, which come with the first picture that asks for it.
     own = Passes.pipelines(list ++ Keyword.values(last) ++ onto(list, :bgra8) ++ onto(list, :rgba16f))
-    ways = for {way, pass} <- all, into: %{}, do: {way, st.card.pipes[key(pass)]}
+    ways = for {way, pass} <- now, into: %{}, do: {way, st.card.pipes[key(pass)]}
     Arena.open(%{st | paint: %{all: all, own: own, letters: letters, edge: %Sampler{slot: edge}, ways: ways, sums: sums, sums_size: @none, layers: {}, layers_size: {@none, 0}, needs: %{}, refused: %{}, shown: Map.new(last, fn {format, pass} -> {format, st.card.pipes[key(pass)]} end)}})
   end
   defp key(pass), do: hd(Passes.pipelines([pass]))
+
+  @doc "Makes the pipelines that these pictures need and that are not there, and waits for them. `pics` are as in `bytes/6`."
+  def made(st, pics) do
+    lined = for p <- pics, {_, bytes} <- p.sums, uniq: true, do: if(is_tuple(bytes), do: :line, else: :edges)
+    # As in `planned/5`: a blend that reads makes two draws, and the ground of the picture goes to the screen with one more.
+    grouped = for p <- pics, l <- p.layers, do: [if(Blends.reads?(l.blend), do: [:mix, :copy], else: @layers[l.blend]) | for(f <- l.passes ++ if(l.behind, do: l.behind.passes, else: []), do: f.way)]
+    need = List.flatten([lined, grouped, if(Enum.any?(pics, &Layers.ground?/1), do: :copy, else: []) | for(p <- pics, piece <- p.pieces, uniq: true, do: elem(piece, 0))])
+    case for({way, _} = one <- st.paint.all, way in need and not is_map_key(st.paint.ways, way), do: one) do
+      [] -> st
+      new ->
+        st = Desk.pipelines!(st, Keyword.values(new))
+        update_in(st.paint.ways, &for({way, pass} <- new, into: &1, do: {way, st.card.pipes[key(pass)]}))
+    end
+  end
 
   @doc "These passes with an image of this format in place of the screen, for `Vole.Card.Desk.pipelines/3`."
   def onto(passes, format) do
@@ -160,7 +176,7 @@ defmodule Vole.Paint do
       lines = sums + length(p.sums) * @sum
       all = %{items: at, places: places, clips: clips, paints: paints, stops: stops, table: table, moves: moves, images: p.images, sums: sums, edges: lines, grid: grid}
       {draws, _, _, left, own, shelf} = Enum.reduce(p.pieces, {draws, 0, many, p.sums, [], shelf}, fn piece, {draws, first, many, left, own, shelf} ->
-        n = div(byte_size(elem(piece, 1)), @item)
+        n = div(IO.iodata_length(elem(piece, 1)), @item)
         draw = Map.merge(all, %{way: elem(piece, 0), first: first, count: n, many: @one})
         case piece do
           # The items of one draw read the same image.
@@ -283,10 +299,13 @@ defmodule Vole.Paint do
     end)
     for {pass, {same, more, _}} <- Enum.zip(check!(Enum.map(parts, &elem(&1, 2))), parts) do
       # The draws of one picture have the same head.
-      runs = for [d | _] = same <- Enum.chunk_by(same, & &1.items), do: {head(paint, arena, at, d), for(d <- same, pipe = paint.ways[d.way] || pipes[d.way], do: {pipe, d.count, tail(paint, at, d)})}
+      runs = for [d | _] = same <- Enum.chunk_by(same, & &1.items), do: {head(paint, arena, at, d), for(d <- same, pipe = paint.ways[d.way] || pipes[d.way] || late(d.way), do: {pipe, d.count, tail(paint, at, d)})}
       Map.merge(pass, Map.put(more, :runs, runs))
     end
   end
+
+  # The pipelines of Vole are there before the draw, see `made/2`. Only one of the program can fail.
+  defp late(way), do: if(is_atom(way), do: raise("Vole has no pipeline for the way #{inspect(way)}"))
 
   @doc "The last pass of a window with `color:`: from the image `wide` of its chain to the screen."
   def shown(paint, %{wide: image, shown: {format, space}}) do

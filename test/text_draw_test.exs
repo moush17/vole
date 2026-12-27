@@ -157,11 +157,47 @@ defmodule Vole.TextDrawTest do
     assert :erts_debug.same(bytes, same) and new != b
     # The graphics process keeps the ready records too, and none of a row that is gone.
     {[{_, ready, _} | _], letters, st} = Items.build(first, Items.new(%{}), 0)
-    assert {[{_, again, _}, _, _], [], st} = Items.build(Drawing.make(texts.(["one", "two", "three"], 30), keep: :edit), st, 0)
-    assert :erts_debug.same(ready, again) and letters != [] and map_size(st.rows) == 3
+    assert {[{_, again, _}, _, _], [], still} = Items.build(first, st, 0)
+    assert :erts_debug.same(ready, again) and letters != [] and still.places == first.places
+    # From the first move on, a row has a place of its own, also when a group comes before it.
+    {[{_, ready, _} | _], [], st} = Items.build(Drawing.make(texts.(["one", "two", "three"], 30), keep: :edit), st, 0)
+    group = {:group, [at: {5, 5}, opacity: 0.5], [{:rect, 0, 0, 9, 9, fill: "ff0000"}, {:rect, 5, 5, 9, 9, fill: "ff0000"}]}
+    assert {pieces, [], st} = Items.build(Drawing.make([group | texts.(["one", "two", "three"], 41)], keep: :edit), st, 0)
+    assert [again, _, _] = for({_, again, {:row, _}} <- pieces, do: again)
+    assert :erts_debug.same(ready, again) and map_size(st.rows) == 3
     # A full image gives all letters again.
     assert {_, more, _} = Items.build(first, Items.empty(st), 0)
     assert Enum.sort(more) == Enum.sort(letters)
+  end
+
+  @tag skip: @skip
+  test "a page that moves has the same pixels as one that never moved" do
+    open()
+    page = Text.layout(Enum.map_join(1..60, "\n", &"row #{&1} of a page of text"), font: font(), size: 15, line: 18.6, spans: [{4, 9, color: "ff0000"}])
+    note = Text.layout("the same text\ntwo times", font: font(), size: 14)
+    dye = {:gradient, {:line, {200, 0}, {300, 0}}, [{0, "ff0000"}, {1, "0000ff"}], []}
+    frame = fn n, y ->
+      [{:rect, 0, 0, 400, 320, fill: "ffffff"}, {:text, 10, 20, 14, "000000", "this one stays", font: font()},
+       if(n in 3..5, do: {:group, [at: {300, 10}, opacity: 0.5], [{:rect, 0, 0, 40, 40, fill: "00aa00"}, {:rect, 20, 20, 40, 40, fill: "0000aa"}]}, else: []),
+       {:layout, 10, y, page, "000000", []},
+       {:layout, 200, 40 + y, note, "000000", []}, {:layout, 200, 100 - y, note, "000000", []},
+       {:layout, 200, 180 + y, note, dye, []},
+       {:group, [at: {200, 60 + 2 * y}, opacity: 0.5, clip: {:rect, 0, 0, 150, 90}], [{:rect, 0, 0, 150, 60, fill: "ffcc00"}, {:layout, 5, 10 - y, page, "000000", []}]},
+       {:group, [at: {280.3, 200.6 + y}, opacity: 0.7], [{:rect, 0, 0, 90, 60, fill: "cccccc"}, {:layout, 3, y, note, "000000", []}]},
+       {:group, [at: {20, 200 + y}, scale: 1.3], [{:layout, 0, 0, note, "aa00aa", []}]},
+       {:group, [at: {330, 60 + y}, turn: 0.4], [{:layout, 0, 0, note, "aa00aa", []}]}]
+    end
+    same = for {y, n} <- Enum.with_index([0, -1, -2, -5, -30, -31.5, -34, -34, -20, 7, 8.25]) do
+      :ok = Vole.show(frame.(n, y))
+      {400, 320, shown} = Vole.read()
+      if n == 4, do: Png.write(Vole.TestSetup.out("text-moved.png"), 400, shown)
+      shown == for(<<b, g, r, a <- Vole.picture(frame.(n, y), @size)>>, into: <<>>, do: <<r, g, b, a>>)
+    end
+    assert Enum.all?(same), inspect(same)
+    # The rows have places of their own by now.
+    pic = :sys.get_state(Vole).windows.main.pics[self()]
+    assert byte_size(pic.places) > byte_size(pic.drawing.places)
+    Supervisor.stop(Demo)
   end
 
   test "a layout of 100,000 rows makes only those that the picture can show" do

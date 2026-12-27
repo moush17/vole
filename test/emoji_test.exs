@@ -19,6 +19,7 @@ defmodule EmojiTest do
   @text 0xFFFF
 
   setup do
+    Vole.TestSetup.no_demo()
     {:ok, _} = start_supervised(%{id: S, start: {Supervisor, :start_link, [[], [strategy: :one_for_one, name: EmojiTest.S]]}, type: :supervisor})
     if !@skip, do: {:ok, _} = Vole.open(supervisor: EmojiTest.S, window: false, size: {200, 200}, layer: System.get_env("VOLE_LAYER") == "1", fonts: %{})
     :ok

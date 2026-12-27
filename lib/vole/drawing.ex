@@ -85,7 +85,7 @@ defmodule Vole.Drawing do
     {wide, high} = o[:size]
     seen = if(o[:keep] in [:picture, :wide], do: {wide, high}, else: {max(wide, 4096), max(high, 4096)})
     # First where the next item stands, see `based/1`. Then what all items made so far.
-    st = Map.merge(@start, %{ready: make_ref(), now: o[:now] || Vole.now(), places: [Shader.pack(place(@still, {0, 0}, @none, 1, 0))], count: 1, unit: @still, cuts: [], clips: 0, stops: {0, []}, paints: {1, []}, painted: %{}, old: made, outlines: %{}, jobs: %{}, images: %{}, folds: %{}, layered: false, wave: false, until: 0, room: @items, fonts: fonts, letters: o[:letters], size: o[:size], seen: seen, texts: {%{}, texts}, rows: %{}, kept: kept, emoji: Emoji.all(), want: %{}, plain: %{}})
+    st = Map.merge(@start, %{ready: make_ref(), now: o[:now] || Vole.now(), places: [Shader.pack(place(@still, {0, 0}, @none, 1, 0))], count: 1, unit: @still, cuts: [], clips: 0, stops: {0, []}, paints: {1, []}, painted: %{}, old: made, outlines: %{}, jobs: %{}, images: %{}, folds: %{}, layered: false, wave: false, until: 0, room: @items, fonts: fonts, letters: o[:letters], size: o[:size], seen: seen, link: nil, texts: {%{}, texts}, rows: %{}, kept: kept, emoji: Emoji.all(), want: %{}, plain: %{}})
     st = if(o[:scale] == 1, do: st, else: based(%{st | m: straight(o[:scale]), unit: straight(o[:scale])}))
     {pieces, st} = with {_, %{want: want} = first} when want != %{} <- items(items, st) do
       # Now all new emoji are known. They are made side by side, and then the items again with the rows that are ready.
@@ -143,12 +143,12 @@ defmodule Vole.Drawing do
   defp later?({:row, _, {place, _}, _, {_, y}, {_, _, tall}, _, _}, high), do: place != 0 or y - 2 * tall < high
   defp later?(_, _), do: false
 
-  @doc "Pieces beside each other with the same way are one piece."
-  def join(pieces) do
+  @doc "Pieces beside each other with the same way are one piece. `whole` makes its bytes from a list of theirs."
+  def join(pieces, whole \\ &IO.iodata_to_binary/1) do
     pieces |> Enum.chunk_by(&{elem(&1, 0), tuple_size(&1)}) |> Enum.flat_map(fn
       [{:row, _, _, _, _, _, _, _} | _] = rows -> rows
       [{_, _, _} | _] = many -> many
-      [{way, _} | _] = same -> [{way, IO.iodata_to_binary(for {_, bytes} <- same, do: bytes)}]
+      [{way, _} | _] = same -> [{way, whole.(for {_, bytes} <- same, do: bytes)}]
     end)
   end
 
@@ -313,15 +313,21 @@ defmodule Vole.Drawing do
     part = part(o.part, size)
     nine = nine({w, h}, o.part || with({wide, high} <- size, do: {0, 0, wide, high}), o.slice)
     nine == nil or not is_map_key(st, :own) || raise ArgumentError, "an image with slice: cannot stand at places of :many that have a part or a color of their own"
+    nine == nil or o.filter != :cubic || raise ArgumentError, "an image with slice: takes filter: :linear or :nearest, and not :cubic"
     if w == 0 or h == 0 or thin?(total(st, o.m)) do
       {[], st}
     else
       {place, _, {u, v}, st} = stand(st, o.m, center(o), :whole)
       {a, b} = off(o, {x, y})
-      # The shader of `:plain` has no way for a part of an image with smaller copies, because it would be slower for all items.
-      way = if(mix == 1 and Desk.object(photo).mipmaps and (part != {0, 0, 1, 1} or is_map_key(st, :own)) or nine != nil, do: :full, else: :plain)
+      # The shader of `:plain` has no way for a part of an image with smaller copies or for the cubic filter, because it would be slower for all items.
+      way = cond do
+        nine != nil or o.filter == :cubic -> :full
+        mix == 1 and Desk.object(photo).mipmaps and (part != {0, 0, 1, 1} or is_map_key(st, :own)) -> :part
+        true -> :plain
+      end
+      cubic = if(o.filter == :cubic, do: if(photo.format in [:rgba8, :srgba8, :bgra8, :r8, :rg8], do: 1, else: 2), else: 0)
       {{:paint, n}, st} = with({inner, pixels} <- nine, do: noted(st, Shader.pack(%Paint{inv: inner, at: {0, 0}, kind: 6, extend: 0, first: 0, count: 0, image: 0, read: 0, a: pixels})), else: (nil -> {{:paint, 0}, st}))
-      {[{way, Shader.pack(%Item{rect: {a + u, b + v, w, h}, a: part, color: {o.alpha, o.alpha, o.alpha, o.alpha}, kind: 8, place: place, paint: 0, what: n, sampler: 0, b: mix, image: photo.slot, read: read})}], used(st, photo)}
+      {[{way, Shader.pack(%Item{rect: {a + u, b + v, w, h}, a: part, color: {o.alpha, o.alpha, o.alpha, o.alpha}, kind: 8, place: place, paint: 0, what: n, sampler: cubic, b: mix, image: photo.slot, read: read})}], used(st, photo)}
     end
   end
 
@@ -331,14 +337,21 @@ defmodule Vole.Drawing do
     # All else that a group has comes after its filter, so the filter stands in a group inside of it.
     {filter, opts} = Vole.Options.pop!(opts, :filter, [])
     items = if(filter == [], do: items, else: [{:filter, st.ready, filter, items}])
-    o = opts |> Vole.Options.check!(@stand ++ [matrix: nil, clip: nil, opacity: 1, mask: nil, blend: :over, behind: nil]) |> Map.new()
+    o = opts |> Vole.Options.check!(@stand ++ [matrix: nil, clip: nil, opacity: 1, mask: nil, blend: :over, behind: nil, link: nil]) |> Map.new()
     st.groups < @groups || raise ArgumentError, "at most #{@groups} groups stand inside of each other"
     number(o.opacity) == o.opacity and o.opacity <= 1 || raise ArgumentError, "opacity: is a number from 0 to 1, and not #{inspect(o.opacity)}"
     o.mask == nil or is_list(o.mask) || raise ArgumentError, "mask: is a list of items, and not #{inspect(o.mask, limit: 5)}"
     o.blend in @blends || raise ArgumentError, "blend: is one of #{inspect(@blends)}, and not #{inspect(o.blend)}"
     Filters.behind(o.behind, @still, 0)
-    group(o, opts, items, st)
+    o = if(o.mask, do: %{o | mask: [{:mask, st.ready, o.mask}]}, else: o)
+    if o.link == nil do
+      group(o, opts, items, st)
+    else
+      link!(o.link, st.link)
+      unlinked("another link", st, &group(o, opts, items, &1))
+    end
   end
+  defp one({:mask, ref, items}, %{ready: ref} = st), do: unlinked("a mask", st, &items(items, &1))
 
   defp one({:filter, ref, filter, items}, %{ready: ref, move: {motion, _}} = st) do
     case Filters.passes(filter, st.m, elem(motion, 2)) do
@@ -433,8 +446,8 @@ defmodule Vole.Drawing do
   end
   defp one({:rect, x, y, w, h, opts}, st) do
     o = options(opts, [radius: 0, shadow: []], st)
-    [w, h, r] = Enum.map([w, h, o.radius], &size/1)
-    round(o, {x, y, w, h}, min(r, min(w, h) / 2), st)
+    [w, h] = Enum.map([w, h], &size/1)
+    round(o, {x, y, w, h}, radius(o.radius, w, h), st)
   end
   defp one({:circle, x, y, r, opts}, st), do: opts |> options([shadow: []], st) |> round({x, y, size(r), nil}, r, st)
   defp one({:ellipse, x, y, rx, ry, opts}, st) do
@@ -500,12 +513,12 @@ defmodule Vole.Drawing do
 
   # A formula has the fill when the item keeps its form, and it is quicker than a path. The distance to a sharp corner is no good coverage, so a turned
   # rectangle with sharp corners is a path, and a small circle too.
-  # `{x, y, r, nil}` is a circle around its middle.
+  # `{x, y, r, nil}` is a circle around its middle. A rectangle with four radii is a path.
   defp round(o, {x, y, w, h}, r, st) do
     # In a `:many` the caller does not know the scale and the turn. In a flat world the scale comes later, and a formula with another scale has edges of a wrong width.
     form = if(is_map_key(st, :many) or st.plane, do: nil, else: form(st, o.m))
     plain = case form do
-      _ when o.fill == nil -> nil
+      _ when o.fill == nil or is_tuple(r) -> nil
       nil -> nil
       # The numbers of a gradient have no room for such a scale. As a path, nothing is left of it.
       {k, l, _} when k * l < 1.0e-9 and is_struct(o.fill, Paints) -> nil
@@ -547,7 +560,14 @@ defmodule Vole.Drawing do
         {a, b} = off(o, {x + dx, y + dy})
         # An edge that is 3.76 deviations wide has the same slope in its middle as a blurred one. A corner of a blurred box is as light as the real one with a radius of 1.58 deviations.
         soft = max(3.76 * size(blur) * k, dot)
-        plain(n, {left + a * k, top + b * k, w * k, h * k}, color(color), {:math.sqrt((r * k) ** 2 + (1.58 * blur * k) ** 2), soft, 0, 0}, 0, soft / 2 + dot)
+        corner = &:math.sqrt((&1 * k) ** 2 + (1.58 * blur * k) ** 2)
+        # The room of kind 9 is never under that of kind 0, because `soft` is never under `dot`.
+        # shortcut: a radius over half of the shorter side has only this half in the shadow, else its quarter does not meet the next one. A formula for each corner with its own box can lift it.
+        {numbers, kind, room} = case r do
+          {_, _, _, _} -> {r |> Tuple.to_list() |> Enum.map(&min(corner.(&1), min(w, h) * k / 2)) |> List.to_tuple(), 9, 1.5 * soft}
+          _ -> {{corner.(r), soft, 0, 0}, 0, soft / 2 + dot}
+        end
+        plain(n, {left + a * k, top + b * k, w * k, h * k}, color(color), numbers, kind, room)
       other -> raise ArgumentError, "a shadow is {{x, y}, blur, color}, and not #{inspect(other)}"
     end)
     {if(thin?(all), do: [], else: records), st}
@@ -745,6 +765,20 @@ defmodule Vole.Drawing do
 
   # ---- Groups
 
+  # A link changes no pixel, so this only looks at it, for `Vole.Pages`. `link` of the state says in what no link can stand.
+  defp unlinked(where, st, draw), do: with({pieces, done} <- draw.(%{st | link: where}), do: {pieces, %{done | link: st.link}})
+  defp link!(_, where) when where != nil, do: raise(ArgumentError, "a group with link: cannot stand in #{where}")
+  defp link!({url, {x, y, w, h}}, _) do
+    Enum.each([x, y], &number/1)
+    Enum.each([w, h], &size/1)
+    link!(url, nil)
+  end
+  # An address of a stranger can run a script with another start, such as `javascript:`.
+  defp link!(url, _) do
+    is_binary(url) and url =~ ~r/\A(https?|mailto):[\x21-\x7E]*\z/i ||
+      raise ArgumentError, "link: is an address, or {address, {x, y, width, height}}. It begins with https:, http: or mailto:, and has only ASCII characters and no space, so encode others with URI.encode/1. It is not #{inspect(url, limit: 5, printable_limit: 80)}"
+  end
+
   defp group(%{matrix: m} = o, opts, items, st) when is_tuple(m) and tuple_size(m) == 16 do
     alone(opts)
     o.behind == nil || raise ArgumentError, "behind: does not stand in the same group as a depth. Put the group with the depth into one with behind:, and its form into the mask: of that one"
@@ -774,19 +808,19 @@ defmodule Vole.Drawing do
         folded(pieces, nil, %{o | clip: st.clip}, depth, id, true, {inner, last, place, done}, st)
     end
   end
-  # A path that is clean cuts in the shader, as a rectangle does. With each other one, the group is a layer, and the path is its mask.
+  # A rectangle with four radii cuts as its path.
+  defp group(%{clip: {:rect, x, y, w, h, [radius: r]}} = o, opts, items, st) when is_tuple(r) do
+    Enum.each([x, y], &number/1)
+    [w, h] = Enum.map([w, h], &size/1)
+    case radius(r, w, h) do
+      {_, _, _, _} = r -> along(rect(w, h, r), {x, y}, :nonzero, o, opts, items, st)
+      r -> group(%{o | clip: {:rect, x, y, w, h, radius: r}}, opts, items, st)
+    end
+  end
   defp group(%{clip: {:path, path, own}} = o, opts, items, st) when (is_struct(path, Path) or is_list(path)) and is_list(own) do
     rule = Vole.Options.check!(own, rule: :nonzero)[:rule]
     rule in [:nonzero, :even_odd] || raise ArgumentError, "rule: is :nonzero or :even_odd, and not #{inspect(rule)}"
-    {m, _, _} = moved(o, opts)
-    all = total(st, m)
-    # The card brings the matrix of a clip back in floats of 32 bits, so a group that is nearly flat gets the mask too.
-    {made, st} = if(is_list(path) or thin?(all) or pull(all) > 1.0e4 or o.opacity == 0, do: {:mask, st}, else: outline(path, rule, near_step(grow(all)), st))
-    case made do
-      nil -> hidden([items, o.mask || []], st)
-      {{_, <<_::binary-28, flags::little-32, _::binary>>}, fullest} when flags < 2 -> if(fullest <= @outline, do: group(%{o | clip: {:outline, made}}, opts, items, st), else: masked(o, opts, items, {:path, path, fill: "ffffff", rule: rule}, st))
-      _ -> masked(o, opts, items, {:path, path, fill: "ffffff", rule: rule}, st)
-    end
+    along(path, {0, 0}, rule, o, opts, items, st)
   end
   defp group(o, opts, items, st) do
     {m, to, center} = moved(o, opts)
@@ -829,11 +863,23 @@ defmodule Vole.Drawing do
       end
     end
   end
+  # A path that is clean cuts in the shader, as a rectangle does. With each other one, the group is a layer, and the path is its mask. It stands at `p` in the group.
+  defp along(path, p, rule, o, opts, items, st) do
+    {m, _, _} = moved(o, opts)
+    all = total(st, m)
+    # The card brings the matrix of a clip back in floats of 32 bits, so a group that is nearly flat gets the mask too.
+    {made, st} = if(is_list(path) or thin?(all) or pull(all) > 1.0e4 or o.opacity == 0, do: {:mask, st}, else: outline(path, rule, near_step(grow(all)), st))
+    case made do
+      nil -> hidden([items, o.mask || []], st)
+      {{_, <<_::binary-28, flags::little-32, _::binary>>}, fullest} when flags < 2 -> if(fullest <= @outline, do: group(%{o | clip: {:outline, made, p}}, opts, items, st), else: masked(o, opts, items, {:path, path, fill: "ffffff", rule: rule, at: p}, st))
+      _ -> masked(o, opts, items, {:path, path, fill: "ffffff", rule: rule, at: p}, st)
+    end
+  end
   # A blend of `Vole.Blends` must know this mask from one of the group, because it leaves what is below as it is outside of a clip.
   # The mask of the group cuts what `behind:` shows too, so then the path stands in it.
   defp masked(%{behind: {_, _}, mask: mask} = o, opts, items, path, st) when is_list(mask) do
     # shortcut: this blend must know which part of the mask is the clip, and here both are one mask. A mask in two parts can lift it.
-    Blends.beside?(o.blend) && raise ArgumentError, "a group with behind:, mask: and blend: #{inspect(o.blend)} cannot have this path as its clip:. Take a rectangle, or a clean Vole.Path with few curves"
+    Blends.beside?(o.blend) && raise ArgumentError, "a group with behind:, mask: and blend: #{inspect(o.blend)} cannot have this clip:. Take a rectangle with one radius for all corners, or a clean Vole.Path with few curves"
     masked(%{o | mask: nil}, opts, items, {:group, [mask: mask], [path]}, st)
   end
   defp masked(o, opts, items, path, st), do: group(Map.merge(o, %{clip: nil, mask: [path], cut: Blends.reads?(o.blend)}), opts, if(o.mask, do: [{:group, [mask: o.mask], items}], else: items), st)
@@ -858,13 +904,13 @@ defmodule Vole.Drawing do
   defp clip(%{cut: @clips}, _), do: raise(ArgumentError, "at most #{@clips} clips stand inside of each other")
   defp clip(st, {:rect, x, y, w, h, opts}) when is_list(opts) do
     Enum.each([x, y], &number/1)
-    [w, h, r] = Enum.map([w, h, Vole.Options.check!(opts, radius: 0)[:radius]], &size/1)
-    cut(st, {x, y, x + w, y + h}, %{kind: 0, what: 0, rect: {x, y, w, h}, radius: min(r, min(w, h) / 2)})
+    [w, h] = Enum.map([w, h], &size/1)
+    cut(st, {x, y, x + w, y + h}, %{kind: 0, what: 0, rect: {x, y, w, h}, radius: radius(Vole.Options.check!(opts, radius: 0)[:radius], w, h)})
   end
   defp clip(st, {:rect, x, y, w, h}), do: clip(st, {:rect, x, y, w, h, []})
-  defp clip(st, {:outline, {{key, <<l::float-little-32, t::float-little-32, r::float-little-32, b::float-little-32, _::binary>>}, _} = made}) do
+  defp clip(st, {:outline, {{key, <<l::float-little-32, t::float-little-32, r::float-little-32, b::float-little-32, _::binary>>}, _} = made, p}) do
     {n, _} = one = Map.get(st.outlines, key, {map_size(st.outlines), made})
-    cut(%{st | outlines: Map.put(st.outlines, key, one)}, {l, t, r, b}, %{kind: 1, what: n, rect: {0, 0, 0, 0}, radius: 0})
+    %{cut(%{st | outlines: Map.put(st.outlines, key, one), g: point(st, p)}, {l, t, r, b}, %{kind: 1, what: n, rect: {0, 0, 0, 0}, radius: 0}) | g: st.g}
   end
   defp clip(_, other), do: raise(ArgumentError, "clip: is {:rect, x, y, width, height, radius: 12} or {:path, path, rule: :nonzero}, and not #{inspect(other, limit: 5)}")
   defp cut(st, box, what) do
@@ -880,7 +926,7 @@ defmodule Vole.Drawing do
   end
   # The way of a piece with a clip.
   defp full({:layer, id, must, pieces, mask}), do: {:layer, id, must, if(must, do: pieces, else: Enum.map(pieces, &full/1)), mask}
-  defp full({way, bytes}) when way in [:plain, :full], do: {:full, bytes}
+  defp full({way, bytes}) when way in [:plain, :part, :full], do: {:full, bytes}
   defp full({:shape, :sum, _, _, _, _} = piece), do: piece
   defp full(piece), do: put_elem(piece, 1, :full)
 
@@ -1003,8 +1049,12 @@ defmodule Vole.Drawing do
   defp wrong_place!(other), do: raise(ArgumentError, "a place of :many is {x, y}, {x, y, turn, scale} or {x, y, turn, scale, part, color}, and not #{inspect(other)}")
 
   # The largest scale in the bytes that the shader draws. The bits of two floats over 0 have the same order as the floats, and as a float the first NaN would end the loop.
-  defp most(bytes, 1), do: float(for(<<_::96, s::little-32 <- bytes>>, s = s &&& 0x7FFFFFFF, s < 0x4B189680, reduce: 0, do: (most -> max(most, s))))
+  defp most(bytes, 1), do: float(most_of(bytes, 0))
   defp most(bytes, 3), do: float(for(<<_::96, s::little-32, _::256 <- bytes>>, s = s &&& 0x7FFFFFFF, s < 0x4B189680, reduce: 0, do: (most -> max(most, s))))
+  # Most programs give each place the same scale, so four places at a time that are not over the largest one so far need no look at each of them. The place of a sign is over all of these numbers.
+  defp most_of(<<_::96, a::little-32, _::96, b::little-32, _::96, c::little-32, _::96, d::little-32, more::binary>>, most) when a <= most and b <= most and c <= most and d <= most, do: most_of(more, most)
+  defp most_of(<<_::96, s::little-32, more::binary>>, most), do: most_of(more, with(s <- s &&& 0x7FFFFFFF, do: if(s < 0x4B189680, do: max(most, s), else: most)))
+  defp most_of(<<>>, most), do: most
   defp float(bits), do: with(<<v::float-32>> <- <<bits::32>>, do: v)
   defp number(v), do: Path.number(v)
   defp size(v), do: if(number(v) == v, do: v, else: raise(ArgumentError, "a width, a height and a radius are not under 0, and not #{inspect(v)}"))
@@ -1014,10 +1064,21 @@ defmodule Vole.Drawing do
   @pi :math.pi()
   defp steps(steps), do: %Path{steps: steps, key: :erlang.md5(:erlang.term_to_binary(steps))}
   @doc false
-  def rect(w, h, r) when r == 0, do: steps(from: {0, 0}, line: {w, 0}, line: {w, h}, line: {0, h}, close: true)
-  def rect(w, h, r) do
-    steps(from: {r, 0}, arc: {{w - r, r}, r, -@pi / 2, 0}, arc: {{w - r, h - r}, r, 0, @pi / 2}, arc: {{r, h - r}, r, @pi / 2, @pi}, arc: {{r, r}, r, @pi, @pi * 1.5}, close: true)
+  # The radius of the corners of a rectangle: one number when all are the same, else four, from the top left one as the clock goes.
+  # Two that have no room on their side make all four smaller by the same factor, as in CSS.
+  def radius({a, b, c, d}, w, h) do
+    Enum.each([a, b, c, d], &size/1)
+    k = Enum.min([1 | for({r, s, side} <- [{a, b, w}, {b, c, h}, {c, d, w}, {d, a, h}], r + s > side, do: side / (r + s))])
+    if(a == b and b == c and c == d, do: radius(a, w, h), else: {a * k, b * k, c * k, d * k})
   end
+  def radius(r, _, _) when is_tuple(r), do: raise(ArgumentError, "radius: is one number or {top_left, top_right, bottom_right, bottom_left}, and not #{inspect(r, limit: 5)}")
+  def radius(r, w, h), do: min(size(r), min(w, h) / 2)
+  @doc false
+  def rect(w, h, {a, b, c, d}) do
+    corner = fn r, {x, y}, from -> if(r == 0, do: {:line, {x, y}}, else: {:arc, {{if(x == 0, do: r, else: x - r), if(y == 0, do: r, else: y - r)}, r, from, from + @pi / 2}}) end
+    steps([from: {a, 0}] ++ [corner.(b, {w, 0}, -@pi / 2), corner.(c, {w, h}, 0), corner.(d, {0, h}, @pi / 2)] ++ if(a == 0, do: [], else: [corner.(a, {0, 0}, @pi)]) ++ [close: true])
+  end
+  def rect(w, h, r), do: rect(w, h, {r, r, r, r})
   @doc false
   def circle(r), do: steps(from: {r, 0}, arc: {{0, 0}, r, 0, 2 * @pi}, close: true)
   # The curves of a circle, as `Vole.Path` cuts an arc, made longer in x and in y.
@@ -1153,10 +1214,10 @@ defmodule Vole.Drawing do
     {wide, high} = {wide / 1, high / 1}
     all = Enum.sum_by(pieces, fn
       {:many, way, pieces, %{n: n, grow: grow, group: group}} -> n * Enum.sum_by(pieces, &cost(&1, made, spots, size, cuts(way), {grow, pull(elem(elem(spots, group), 0))}))
-      {way, <<x::float-little-32, y::float-little-32, w::float-little-32, h::float-little-32, _::binary-32, kind::little-32, place::little-32, _::binary-12, pad::float-little-32, _::binary>>} = piece ->
+      {way, <<x::float-little-32, y::float-little-32, w::float-little-32, h::float-little-32, _::binary-32, kind::little-32, place::little-32, _::binary-8, sampler::little-32, pad::float-little-32, _::binary>>} = piece ->
         # Most items stand straight and still. Then this is the same as `pixels/7`, and it needs a third of the time.
         case elem(spots, place) do
-          {_, {u, v}, _, true} when is_float(u) and is_float(v) and w >= 0 and h >= 0 and kind in [0, 1, 2, 4, 8] ->
+          {_, {u, v}, _, true} when is_float(u) and is_float(v) and w >= 0 and h >= 0 and kind in [0, 1, 2, 4, 8, 9] and sampler == 0 ->
             {l, t} = {x + u - pad - 1.0, y + v - pad - 1.0}
             {r, b} = {l + w + 2.0 * pad + 2.0, t + h + 2.0 * pad + 2.0}
             l = if l > 0.0, do: l, else: 0.0
@@ -1237,8 +1298,11 @@ defmodule Vole.Drawing do
   end
   defp cost(piece, made, spots, size, cuts, many) do
     {grow, motion} = if(many, do: {elem(many, 0), {0, 0, 1}}, else: {1, nil})
-    with({box, m, at, own, _} <- touches(piece, made, spots), do: (1 + cuts) * pixels(box, m, at, motion || own, size, grow, 0)) || 0
+    with({box, m, at, own, _} <- touches(piece, made, spots), do: (1 + cuts + more_reads(piece)) * pixels(box, m, at, motion || own, size, grow, 0)) || 0
   end
+  # With `filter: :cubic` a pixel reads 16 pixels of the image and not one.
+  defp more_reads({_, <<_::binary-48, 8::little-32, _::binary-12, sampler::little-32, _::binary>>}) when sampler > 0, do: 15
+  defp more_reads(_), do: 0
   # Half of the largest width and height of a pixel in the path, for each turn that a motion or a place gives.
   defp half({a, b, c, d}) do
     det = max(abs(a * d - b * c), 1.0e-9)

@@ -43,6 +43,7 @@ defmodule FiltersTest do
   @flat {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}
 
   setup do
+    Vole.TestSetup.no_demo()
     {:ok, _} = start_supervised(%{id: S, start: {Supervisor, :start_link, [[], [strategy: :one_for_one, name: FiltersTest.S]]}, type: :supervisor})
     if !@skip, do: {:ok, _} = Vole.open(supervisor: FiltersTest.S, window: false, size: @size, layer: System.get_env("VOLE_LAYER") == "1", fonts: %{})
     :ok
@@ -405,7 +406,7 @@ defmodule FiltersTest do
       assert look({:group, [behind: {:blur, 0}, clip: clip], red}) == look({:group, [clip: clip], red})
       below = [{:rect, 0, 0, 240, 160, fill: "ffffff"}, {:circle, 60, 60, 20, fill: "000000"}]
       for clip <- [{:path, @star, []}, {:rect, 9, 9, 90, 90}], do: assert(look([below, {:group, [behind: {:blur, 6}, mask: [], clip: clip], red}]) == look(below))
-      assert_raise ArgumentError, ~r/cannot have this path/, fn -> look([below, {:group, [behind: {:blur, 6}, mask: red, clip: {:path, @star, []}, blend: :src], red}]) end
+      assert_raise ArgumentError, ~r/cannot have this clip/, fn -> look([below, {:group, [behind: {:blur, 6}, mask: red, clip: {:path, @star, []}, blend: :src], red}]) end
       # In a sheet, the mask of a group does not cut what its filter reads.
       soft = fn mask -> group([blur: 8], group([blur: 4], {:rect, 60, 50, 80, 60, fill: "ffffff"}), mask) end
       sheet = &look({:group, [matrix: @flat], [&1]})
