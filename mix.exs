@@ -10,7 +10,7 @@ defmodule Vole.MixProject do
   end
   def application, do: [extra_applications: [:crypto, :logger, :xmerl]]
   # In the environment `docs`, Hex takes ex_doc as a need of the package. `mix hex.publish docs` is right there.
-  defp whole!(args), do: if(Mix.env() == :docs and args != ["docs"], do: Mix.raise("The package goes out without MIX_ENV=docs, because ex_doc is no part of it."), else: Vole.Built.whole!(project()[:version]))
+  defp whole!(args), do: if(Mix.env() == :docs and List.first(args) != "docs", do: Mix.raise("The package goes out without MIX_ENV=docs, because ex_doc is no part of it."), else: Vole.Built.whole!(project()[:version]))
 
   # Vole needs no other package. For the pages of its docs: `MIX_ENV=docs mix do deps.get + docs`. With `only: :docs`, Mix wants to install Hex in each environment.
   defp deps(:docs), do: [{:ex_doc, "~> 0.40", runtime: false}]
