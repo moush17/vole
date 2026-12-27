@@ -53,7 +53,9 @@ defmodule Vole.PassesTest do
           {"no pass draws to :screen", [{:render, [draw()], [to: @a]}]}, {"needs a vertex shader", [{:render, [{:draw, @fragment, @vertex, count: 3}]}]},
           {"needs writes:", [{:compute, @compute, [groups: {1, 1, 1}]}]}, {"draws into the image \"a\" and reads it", [{:render, [draw([@a])], [to: @a, name: "glow"]}]},
           {"has no option too:. It has to:", [{:render, [], [too: 1]}]}, {"room for 256", [{:render, [draw([<<0::size(257 * 8)>>])]}]}, {"Give the image \"depth\" as depth:", [{:render, [], [to: @depth]}]},
-          {"Give the pass depth: true", [{:render, [draw([], depth: :less)]}]}, {"mipmaps: true", [{:mipmaps, @a}]}] do
+          {"Give the pass depth: true", [{:render, [draw([], depth: :less)]}]}, {"mipmaps: true", [{:mipmaps, @a}]},
+          {"clear_depth: is a number from 0.0 to 1.0", [{:render, [draw()], [depth: true, clear_depth: 2]}]}, {"has clear_depth: and no depth:", [{:render, [draw()], [clear_depth: 0]}]},
+          {"first: is the number", [{:render, [draw([], first: -1)]}]}, {"first: and count: are 14 and 3, and the buffer \"data\" has only 16 indices", [{:render, [draw([], first: 14, indices: @data)]}]}] do
       assert_raise ArgumentError, ~r/#{Regex.escape(text)}/, fn -> check(passes) end
     end
     assert_raise ArgumentError, ~r/run\/1 has no :screen/, fn -> check([{:render, [draw()]}], :run) end

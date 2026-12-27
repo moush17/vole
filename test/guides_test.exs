@@ -12,6 +12,7 @@
 # Only two things are not as in the guide. `Vole.open(` also gets `window: false`, so no window opens, and the test sends the events of the person. And `Vole.open(`, `Vole.svg(` and `Vole.pdf(`
 # get the font of the tests, because a computer for tests can have none. The program of the guide about tests takes `window: false` and the font from its test. Each picture goes into `VOLE_OUT`.
 Code.require_file("support/setup.ex", __DIR__)
+unless Code.ensure_loaded?(Vole.Test.Gltf), do: Code.require_file("support/gltf.ex", __DIR__)
 Process.whereis(ExUnit.Server) || ExUnit.start()
 
 defmodule Vole.GuidesTest do
@@ -73,7 +74,7 @@ defmodule Vole.GuidesTest do
 
   # Waits until the window has this color at this place and `right?` takes its picture, which it writes as `name`. A picture can also come between two events.
   defp shows(name, {x, y}, color, right? \\ fn _ -> true end, tries \\ 1000) do
-    picture = Process.whereis(Vole) && :ets.match(Vole, {{:pic, :main, :"$1"}, :_, :_, :_}) != [] && Vole.read()
+    picture = Process.whereis(Vole) && (:ets.match(Vole, {{:pic, :main, :"$1"}, :_, :_, :_}) != [] or :ets.member(Vole, {:scene, :main})) && Vole.read()
     have = if picture, do: at(picture, x, y)
     cond do
       have && near?(have, color) && right?.(picture) -> save(name, picture)
@@ -182,6 +183,32 @@ defmodule Vole.GuidesTest do
     play(water)
     assert {640, 200, pixels} = Vole.Png.read(Path.join(folder(), "water.png"))
     assert length(for <<255, 255, 255, _ <- pixels>>, do: 1) > 2000
+  end
+
+  # The model of the person is a box from -1 to 1 with a plain color.
+  @tag skip: Vole.TestSetup.skip()
+  test "a model, and six that move", %{guides: %{"world.md" => blocks}} do
+    assert [{"viewer.exs", _} = viewer, {"circle.exs", _} = circle] = blocks
+    alias Vole.Test.Gltf
+    box = Gltf.box(%{extensionsUsed: ["KHR_materials_unlit"], materials: [%{pbrMetallicRoughness: %{baseColorFactor: [0, 1, 0, 1]}, extensions: %{KHR_materials_unlit: %{}}}], meshes: [%{primitives: [%{attributes: %{POSITION: 0}, indices: 2, material: 0}]}]})
+    File.write!(Path.join(folder(), "model.glb"), Gltf.glb(box))
+    # The programs read it from the folder that they run in.
+    here = File.cwd!()
+    on_exit(fn -> File.cd!(here) end)
+    File.cd!(folder())
+    person(viewer, fn pid ->
+      # The box is in the middle, and beside it is the color behind. The wheel brings the box there.
+      shows("viewer-0.png", {480, 270}, "00ff00", &near?(at(&1, 260, 270), "202428"))
+      send_all(pid, [{:wheel, :up_down, 6.0}])
+      shows("viewer-1.png", {260, 270}, "00ff00")
+    end)
+    person(circle, fn _ ->
+      # Nothing is in the middle of the circle, and the text is on top.
+      green = fn {_, _, pixels} -> for(<<0, 255, 0, _ <- pixels>>, do: 1) |> length() end
+      white = fn {w, _, pixels} -> for(<<255, 255, 255, _ <- binary_part(pixels, 0, w * 70 * 4)>>, do: 1) |> length() end
+      first = shows("circle-0.png", {480, 270}, "000000", &(green.(&1) > 10_000 and white.(&1) > 300))
+      shows("circle-1.png", {480, 270}, "000000", &(green.(&1) > 10_000 and elem(&1, 2) != elem(first, 2)))
+    end)
   end
 
   @tag skip: Vole.TestSetup.skip()

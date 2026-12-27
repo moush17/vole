@@ -277,6 +277,7 @@ defmodule Vole.Card do
   | `to: :screen` | where the pass draws: `:screen`, an image, or a list of different images of one size. Most cards take 8 at one time. At least one pass of a scene draws to `:screen` |
   | `clear: {0.0, 0.0, 0.0, 1.0}` | the color from before the first draw. `:keep` leaves what is there. In a window with `clear: true` (`Vole.set/2`), `{0.0, 0.0, 0.0, 0.0}` shows what is behind the window |
   | `depth: nil` | `true` lets near things hide far ones. An image of the format `:depth` does the same, and a later pass can read it. With such an image, `to: []` draws no color |
+  | `clear_depth: 1.0` | the depth from before the first draw. With `0.0` and draws with `depth: :greater`, 1.0 is near and 0.0 is far. A float is finest near 0, so far things then keep a fine depth |
   | `samples: 1` | `4` makes smooth edges. Each card has 1 and 4, and some have 2 and 8. It does not go with `clear: :keep` |
   | `reads: []` | images and buffers that a shader finds without `push:` |
   | `name: nil` | a text for `times/1`, errors and graphics debuggers |
@@ -286,12 +287,13 @@ defmodule Vole.Card do
   | Option | What it is |
   |---|---|
   | `count:` | the number of corners, 3 for each triangle. It must be there |
+  | `first: 0` | the first index, or without `indices:` the first `vertex_index()`. So many draws can share one buffer |
   | `instances: 1` | how many times the corners are drawn |
   | `indices: nil` | a buffer of whole numbers of 32 bits. `vertex_index()` takes the numbers from it, and `count:` says how many |
   | `push: []` | the values for both shaders |
   | `blend: :none` | `:alpha` mixes with the color below, `:add` adds to it, and `:screen` adds light but never gets over 1. The color must have its alpha in it: red at one half is `{0.5, 0.0, 0.0, 0.5}` |
   | `cull: :none` | `:back` leaves out the triangles whose corners go clockwise on the screen |
-  | `depth: :less` | which depth wins, when the pass has `depth:`. 0.0 is near and 1.0 is far. Also `:less_equal`, `:equal`, `:always`, or `{:less, :read}`, which leaves the depth as it was |
+  | `depth: :less` | which depth wins, when the pass has `depth:`. 0.0 is near and 1.0 is far. Also `:less_equal`, `:equal`, `:greater`, `:always`, or `{:less, :read}`, which leaves the depth as it was |
 
   In a pass with `to: []`, `fragment` can be nil.
 
@@ -413,16 +415,21 @@ defmodule Vole.Card do
   How a shader reads an image. The same options give the same sampler, and it is never freed.
 
   - `filter: :linear` mixes the pixels beside the place, and `:nearest` takes the nearest one
-  - `wrap: :clamp` goes on with the pixels of the edge, `:repeat` starts the image again, and `:mirror` too, with each second one turned around
+  - `wrap: :clamp` goes on with the pixels of the edge, `:repeat` starts the image again, and `:mirror` too, with each second one turned around. `wrap: {:repeat, :clamp}` is one for x and one for y
+  - `anisotropy: 1` up to 16 reads more pixels where a surface is seen at a flat angle, so it stays sharp there. It needs an image with mipmaps. A card that cannot do it leaves it out
   - `compare: :less` or `:less_equal` is for shadows: the shader compares with the depth in the image
   """
   def sampler(opts \\ []) do
     # All options in one order, because they are the key of the sampler.
+    given = Vole.Options.check!(opts, filter: :linear, wrap: :clamp, compare: nil, anisotropy: 1)
     opts = for {k, all} <- [filter: [:linear, :nearest], wrap: [:clamp, :repeat, :mirror], compare: [nil, :less, :less_equal]] do
-      v = Keyword.get(Vole.Options.check!(opts, [:filter, :wrap, :compare]), k, hd(all))
-      v in all || Passes.bad("#{k}: of a sampler is one of #{inspect(all)}, and not #{inspect(v)}")
+      v = case given[k] do {same, same} when k == :wrap -> same; v -> v end
+      v in all or (k == :wrap and match?({_, _}, v) and elem(v, 0) in all and elem(v, 1) in all) || Passes.bad("#{k}: of a sampler is one of #{inspect(all)}#{if(k == :wrap, do: ", or two of them as {x, y}")}, and not #{inspect(v, limit: 5)}")
       {k, v}
     end
+    most = given[:anisotropy]
+    is_integer(most) and most in 1..16 || Passes.bad("anisotropy: of a sampler is a whole number from 1 to 16, and not #{inspect(most, limit: 5)}")
+    opts = if(most == 1, do: opts, else: opts ++ [anisotropy: most])
     :ets.whereis(Vole) != :undefined || Vole.gone!()
     case :ets.lookup(Vole, {:sampler, opts}) do
       [{_, slot}] -> %Sampler{slot: slot}
@@ -470,17 +477,29 @@ defmodule Vole.Card do
     # The table lives longer than `Vole` after an end.
     :ets.whereis(Vole) != :undefined || Vole.gone!()
     case :ets.lookup(Vole, {:scene, name}) do
-      [{_, %{pid: ^me, input: {keep, at, size}, uses: uses}}] ->
+      [{_, %{pid: ^me, input: {_, _, size} = input, uses: uses}}] ->
         bytes = Passes.live(values, &Desk.object/1, Map.keys(uses))
         byte_size(bytes) == size - 56 || Passes.bad("live: of this scene has #{size - 56} bytes, and these are #{byte_size(bytes)}")
-        # An odd write number says that the values are in work, see `Vole.Vk.Door.mouse_lock/3`.
-        <<n::little-64>> = Door.peek(at, 8)
-        Door.poke(at, <<n + 1::little-64>>)
-        Door.poke(at + 56, bytes)
-        :ok = Door.poke(at, <<n + 2::little-64>>)
-        # The memory lives as long as someone has `keep`, and `Vole` can end this scene while the bytes go in.
-        if is_reference(keep), do: :ok
+        put_live(input, bytes)
       _ -> Process.whereis(Vole) || Vole.gone!(); Passes.bad("this process has no scene with live:")
+    end
+  end
+  @doc false
+  # The bytes have the size of `input`. When its scene is over, nobody reads them.
+  def put_live({keep, at, size}, bytes) when byte_size(bytes) == size - 56 do
+    # An odd write number says that the values are in work, see `Vole.Vk.Door.mouse_lock/3`.
+    <<n::little-64>> = Door.peek(at, 8)
+    Door.poke(at, <<n + 1::little-64>>)
+    Door.poke(at + 56, bytes)
+    :ok = Door.poke(at, <<n + 2::little-64>>)
+    # The memory lives as long as someone has `keep`, and `Vole` can end this scene while the bytes go in.
+    if is_reference(keep), do: :ok
+  end
+  @doc false
+  # The `input` of the scene that this process has in the window, or nil. The table would copy all draws of the scene, and this pattern leaves them there.
+  def input(name) do
+    if :ets.whereis(Vole) != :undefined do
+      case :ets.select(Vole, [{{{:scene, name}, %{pid: self(), input: :"$1"}}, [], [:"$1"]}]) do [input] -> input; _ -> nil end
     end
   end
 

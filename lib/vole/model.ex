@@ -1,0 +1,119 @@
+defmodule Vole.Model do
+  @moduledoc """
+  A 3D model from a glTF 2.0 file, `.glb` or `.gltf`, on the card.
+
+      helmet = Vole.Model.load!("helmet.glb")
+      {{left, down, back}, {right, up, front}} = helmet.box
+
+  One buffer has the corners and the indices of all parts. Your own shaders can draw it with these fields. The order in the buffer can change before version 1.0:
+
+  - `buffer`: a buffer of `Vole.Card`. `box`: the least and the most place, `{{x, y, z}, {x, y, z}}`, in meters with y up. It can be a bit too large when a node is turned
+  - `parts`: a list of maps, one for each piece with one material at one place. `first` and `count` are its indices, for `indices: model.buffer` of a draw. They start at 0 for the corners of each part
+  - `places`, `normals`, `colors`, `uv0`, `uv1` and `tangents` of a part: the first word (4 bytes) of its corners in the buffer. All but `places` can be nil.
+    A place and a normal are 3 words. A color is 2 words, four numbers of 16 bits where 65535 is 1.0. A place in a texture is 2 words, and only what a texture of the part reads is there. A tangent is 4 words
+  - `matrix` of a part: `{a, b, c, x, d, e, f, y, g, h, i, z}`, three rows that move a place into the model. `mirrored`: true when it turns left into right, and then the front has its corners clockwise
+  - `box` of a part: as that of the model, with the matrix in it
+  - `material` of a part: `color` as `{r, g, b, a}` in linear light with the alpha beside it, `metallic`, `roughness`, `emissive` as `{r, g, b}`, `double_sided`, `normal_scale` and `occlusion_strength`.
+    `alpha` is `:opaque`, `:mask` (nothing is there where the alpha is under `cutoff`) or `:blend`. With `unlit: true` the color is shown as it is, with no light on it
+  - `textures` of a material: a map with those of `:color`, `:metallic_roughness`, `:normal`, `:occlusion` and `:emissive` that the file has.
+    Each one is `%{image: image, sampler: sampler, set: 0}` for a shader, and `set` 1 reads with `uv1`. `images` of the model has all images. The alpha of a color is beside it
+  - `moves` of a part: nil, or the first word of 30 floats, six for each of these five textures in this order. A place `{u, v}` of a texture with `{a, b, x, c, d, y}` becomes `{a * u + b * v + x, c * u + d * v + y}`
+
+  A texture is a PNG, JPEG or WebP file, in the model or beside it. Its sampler counts, but the filter for near counts for far too.
+  These extensions work: `KHR_materials_unlit`, `KHR_materials_emissive_strength`, `KHR_texture_transform`, `KHR_mesh_quantization` and `EXT_texture_webp`.
+  A file that requires another one gives an error with its name. Vole leaves out points, lines, clips, skins and morph targets.
+  """
+  alias Vole.{Card, Gltf, Options}
+  defstruct [:buffer, :box, :parts, images: []]
+
+  @doc """
+  Reads a model, `{:ok, model}` or `{:error, text}`.
+
+  The file can come from a stranger. A `.gltf` can only name files below its own folder.
+  `max_bytes:` is the most memory for the bytes of the file and of the model together, with the pixels of its images (1 GB). To unpack the images it takes up to four times as much for a moment, and many large ones can take minutes. `owner:` is the process that the model goes with (the caller).
+  To give it back early, call `free/1`. After a lost card Vole reads the files again, so leave them where they are.
+  """
+  def load(path, opts \\ []) do
+    o = Options.check!(opts, [:owner, max_bytes: 1024 * 1024 * 1024])
+    is_binary(path) || raise ArgumentError, "a model is the path of its file as text, and not #{inspect(path, limit: 5)}"
+    max = o[:max_bytes]
+    is_integer(max) and max > 0 || raise ArgumentError, "max_bytes: is a number of bytes over 0, and not #{inspect(max, limit: 5)}"
+    with {:ok, %{bytes: bytes, box: box, parts: parts, images: images}} <- Gltf.read(path, max), {:ok, buffer} <- buffer(path, max, bytes, places(parts), o[:owner]) do
+      case images(images, o[:owner]) do
+        {:ok, images} -> {:ok, %__MODULE__{buffer: buffer, box: box, parts: Enum.map(parts, &with_images(&1, images)), images: Map.values(images)}}
+        error -> Card.free(buffer); error
+      end
+    end
+  end
+
+  @doc "The same as `load/2`, but it gives the model or raises an `ArgumentError`."
+  def load!(path, opts \\ []) do
+    case load(path, opts) do
+      {:ok, model} -> model
+      {:error, text} -> raise ArgumentError, text
+    end
+  end
+
+  @doc """
+  Gives a model back, its buffer and its images. The memory goes when no frame uses it.
+
+      :ok = Vole.Model.free(helmet)
+  """
+  def free(%__MODULE__{} = model), do: Enum.each([model.buffer | model.images], &Card.free/1)
+  def free(other), do: raise(ArgumentError, "a model is one of Vole.Model.load/2, and not #{inspect(other, limit: 5, printable_limit: 40)}")
+
+  defp buffer(path, max, bytes, places, owner) do
+    {:ok, made(bytes, fn -> again(path, max, places) end, &Card.buffer(&1, owner: owner))}
+  rescue
+    e in RuntimeError -> if(e.message =~ "the card has no room", do: {:error, "the model #{path} is too large: #{e.message}"}, else: reraise(e, __STACKTRACE__))
+  end
+
+  # A reader takes up to 17 bytes for a pixel, so at most four of them work.
+  # The tasks unpack the images, and this process brings each one to the card when its turn comes. So only as many as there are tasks wait in the memory.
+  # After a failure those before it go back, and the end of the stream ends the other tasks.
+  defp images(images, owner) do
+    images |> Task.async_stream(&{&1, pixels(&1)}, max_concurrency: min(System.schedulers_online(), 4), timeout: :infinity) |> Enum.reduce_while({:ok, %{}}, fn {:ok, {one, pixels}}, {:ok, done} ->
+      case with({:ok, pixels} <- pixels, do: image(one, pixels, owner)) do
+        {:ok, image} -> {:cont, {:ok, Map.put(done, one.key, image)}}
+        error -> for({_, image} <- done, do: Card.free(image)); {:halt, error}
+      end
+    end)
+  end
+  defp pixels(one) do
+    {:ok, Gltf.pixels(one)}
+  rescue
+    e -> {:error, Exception.message(e)}
+  end
+  defp image(one, pixels, owner) do
+    {:ok, made(pixels, fn -> Gltf.pixels(one) end, &Card.image(&1, format: one.format, mipmaps: one.mipmaps, owner: owner))}
+  rescue
+    # The card has no room, or it takes no image of this size.
+    e in [ArgumentError, RuntimeError] -> {:error, "#{one.name} does not go onto the card: #{e.message}"}
+  end
+
+  # `Vole.Card` calls the source here for the first time, so it finds the bytes that are ready. For a new card another process calls it, and `again` reads the file one more time.
+  # The function must not hold the bytes, because Vole keeps it.
+  defp made(bytes, again, make) do
+    ready = make_ref()
+    Process.put(ready, bytes)
+    try do
+      make.(fn -> Process.delete(ready) || again.() end)
+    after
+      Process.delete(ready)
+    end
+  end
+
+  defp with_images(part, images) do
+    textures = Map.new(part.material.textures, fn {kind, t} -> {kind, %{image: images[t.key], sampler: Card.sampler(t.sampler), set: t.set}} end)
+    %{part | material: %{part.material | textures: textures}}
+  end
+
+  # The program has the places of the parts. In other bytes they could lead a shader behind the end.
+  defp again(path, max, places) do
+    case Gltf.read(path, max, images: false) do
+      {:ok, %{bytes: bytes, parts: parts}} -> if(places(parts) == places, do: bytes, else: raise("the model #{path} has other parts now"))
+      {:error, text} -> raise text
+    end
+  end
+  defp places(parts), do: Enum.map(parts, &Map.take(&1, [:first, :count, :places, :normals, :colors, :uv0, :uv1, :tangents, :moves]))
+end

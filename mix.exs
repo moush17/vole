@@ -2,7 +2,7 @@ defmodule Vole.MixProject do
   use Mix.Project
 
   def project do
-    [app: :vole, version: "0.2.0", elixir: "~> 1.20", deps: deps(Mix.env()), compilers: [:vole_door | Mix.compilers()], aliases: ["hex.build": [&whole!/1, "hex.build"], "hex.publish": [&whole!/1, "hex.publish"]], test_ignore_filters: [~r"^test/support/", ~r"^test/card_speed.exs$"],
+    [app: :vole, version: "0.3.0", elixir: "~> 1.20", deps: deps(Mix.env()), compilers: [:vole_door | Mix.compilers()], aliases: ["hex.build": [&whole!/1, "hex.build"], "hex.publish": [&whole!/1, "hex.publish"]], test_ignore_filters: [~r"^test/support/", ~r"^test/card_speed.exs$"],
      description: "Windows and pictures for Elixir programs, drawn with Vulkan. For Windows and for Linux with Wayland.",
      # Vole is MIT, and the others are those of the files in registry/.
      package: [licenses: ["MIT", "MIT-Modern-Variant", "Unicode-3.0", "HPND-sell-variant", "BSD-3-Clause"], links: %{"GitHub" => "https://github.com/moush17/vole"}, files: files()],
@@ -18,8 +18,8 @@ defmodule Vole.MixProject do
   defp deps(_), do: []
 
   defp docs do
-    [main: "readme", source_url: "https://github.com/moush17/vole", source_ref: "v0.2.0", assets: %{"demo" => "demo"},
-     extras: ~w(README.md guides/first-window.md guides/pictures-on-a-server.md guides/form-and-screen-reader.md guides/controls.md guides/game.md guides/shader.md guides/test-your-program.md guides/system.md guides/limits.md),
+    [main: "readme", source_url: "https://github.com/moush17/vole", source_ref: "v0.3.0", assets: %{"demo" => "demo"},
+     extras: ~w(README.md guides/first-window.md guides/pictures-on-a-server.md guides/form-and-screen-reader.md guides/controls.md guides/game.md guides/shader.md guides/world.md guides/test-your-program.md guides/system.md guides/limits.md),
      groups_for_extras: [Guides: ~r"^guides/"],
      # The values that `Vole` itself puts beside those of a filter.
      filter_modules: fn module, _ -> module != Vole.Filter.Own end,
@@ -27,6 +27,7 @@ defmodule Vole.MixProject do
        "Windows and what is in them": [Vole, Vole.Items, Vole.Event],
        "Text, paths and picture files": [Vole.Text, Vole.Font, Vole.Path, Vole.Png, Vole.Jpeg, Vole.Webp],
        "Text fields, clipboard and gamepads": [Vole.Field, Vole.Clipboard, Vole.Pad],
+       "3D": [Vole.World, Vole.Model, Vole.Orbit],
        "Your own shaders": [~r"^Vole.Card", ~r"^Vole.Shader", ~r"^Vole.Filter"],
        "Your own calls of Vulkan": [~r"^Vole.Vk", Vole.Screen]
      ]]

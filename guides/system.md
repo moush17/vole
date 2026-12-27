@@ -47,6 +47,7 @@ Vole uses these when they are there:
 | Optional part | Without it |
 |---|---|
 | A second queue in the first family | Uploads and frames take turns. Your program does nothing for this |
+| `samplerAnisotropy` | `anisotropy:` of a sampler does nothing, so the texture of a model is less sharp at a flat angle |
 | `VK_KHR_present_mode_fifo_latest_ready` | Nothing changes when the card has the mode MAILBOX. Without both, Windows can drop frames in groups, and a frame can come about 30 ms late |
 | `VK_KHR_present_id2`, `VK_KHR_calibrated_timestamps`, `VK_EXT_present_timing` | Only a program that uses `Vole.Screen` directly loses something: the times at which frames came on the screen |
 

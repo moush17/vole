@@ -354,8 +354,12 @@ defmodule Vole.Card.Desk do
   defp sampler(st, opts, slot) do
     slot < @samplers || Passes.bad("there is room for #{@samplers} different samplers")
     {filter, mip} = if opts[:filter] == :nearest, do: {:VK_FILTER_NEAREST, :VK_SAMPLER_MIPMAP_MODE_NEAREST}, else: {:VK_FILTER_LINEAR, :VK_SAMPLER_MIPMAP_MODE_LINEAR}
-    wrap = case opts[:wrap] do :repeat -> :VK_SAMPLER_ADDRESS_MODE_REPEAT; :mirror -> :VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT; _ -> :VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE end
-    x = ok(Vk.vkCreateSampler(st.screen.device, %{magFilter: filter, minFilter: filter, mipmapMode: mip, addressModeU: wrap, addressModeV: wrap, addressModeW: wrap, maxLod: 1000.0,
+    wrap = fn :repeat -> :VK_SAMPLER_ADDRESS_MODE_REPEAT; :mirror -> :VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT; _ -> :VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE end
+    {x, y} = with(one when is_atom(one) <- opts[:wrap], do: {one, one})
+    # Each card that has it goes to 16.
+    soft = opts[:anisotropy] != nil and st.screen.anisotropy
+    x = ok(Vk.vkCreateSampler(st.screen.device, %{magFilter: filter, minFilter: filter, mipmapMode: mip, addressModeU: wrap.(x), addressModeV: wrap.(y), addressModeW: wrap.(x), maxLod: 1000.0,
+      anisotropyEnable: soft, maxAnisotropy: if(soft, do: opts[:anisotropy] * 1.0, else: 1.0),
       compareEnable: opts[:compare] != nil, compareOp: if(opts[:compare] == :less_equal, do: :VK_COMPARE_OP_LESS_OR_EQUAL, else: :VK_COMPARE_OP_LESS)}, nil, :out))
     into_table(st, 1, slot, %{sampler: x})
     :ets.insert(Vole, {{:sampler, opts}, slot})

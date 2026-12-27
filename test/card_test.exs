@@ -242,6 +242,19 @@ defmodule Vole.CardTest do
     draw.([flat(@left, @blue, indices: three, count: 3)], [])
     assert {at(Card.read(a), {2, 2}), at(Card.read(a), {30, 30})} == {{0, 0, 255, 255}, {0, 0, 0, 255}}
 
+    # The second three of six, and with no indices the second triangle of the rectangle.
+    six = Card.buffer(words([0, 0, 0, 0, 1, 2]))
+    draw.([flat(@left, @blue, indices: six, first: 3, count: 3)], [])
+    assert {at(Card.read(a), {2, 2}), at(Card.read(a), {30, 30})} == {{0, 0, 255, 255}, {0, 0, 0, 255}}
+    draw.([flat(@left, @blue, first: 3, count: 3)], [])
+    assert {at(Card.read(a), {2, 2}), at(Card.read(a), {30, 30})} == {{0, 0, 0, 255}, {0, 0, 255, 255}}
+
+    # The depth turned around: 1.0 is near, and what stands at 0.0 is as far as nothing.
+    for samples <- [1, 4] do
+      assert draw.([flat(@left, @red, at: 0.4, depth: :greater), flat(@all, @green, at: 0.2, depth: :greater)], depth: true, clear_depth: 0.0, samples: samples) == [{255, 0, 0, 255}, {0, 255, 0, 255}]
+      assert draw.([flat(@left, @red, at: 0.0, depth: :greater)], depth: true, clear_depth: 0, samples: samples) == [{0, 0, 0, 255}, {0, 0, 0, 255}]
+    end
+
     # Two images in one pass, and a depth that a later pass keeps.
     b = Card.image({64, 32}, name: "b")
     depth = Card.image({64, 32}, format: :depth)

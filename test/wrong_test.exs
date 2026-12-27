@@ -1,6 +1,7 @@
 unless Code.ensure_loaded?(Vole.TestSetup), do: Code.require_file("support/setup.ex", __DIR__)
 unless Code.ensure_loaded?(Vole.Test.Fonts), do: Code.require_file("support/fonts.ex", __DIR__)
 unless Code.ensure_loaded?(Vole.CardShaders), do: Code.require_file("support/card_shaders.ex", __DIR__)
+unless Code.ensure_loaded?(Vole.Test.Gltf), do: Code.require_file("support/gltf.ex", __DIR__)
 
 defmodule Vole.WrongShader do
   use Vole.Shader
@@ -19,7 +20,7 @@ defmodule Vole.WrongTest do
 
   @font Elixir.Path.expand("fonts/DejaVuSans.ttf", __DIR__)
   # The modules for a program.
-  @public [Vole, Vole.Card, Vole.Clipboard, Vole.Field, Vole.Font, Vole.Jpeg, Vole.Pad, Vole.Path, Vole.Png, Vole.Shader, Vole.Text, Vole.Webp]
+  @public [Vole, Vole.Card, Vole.Clipboard, Vole.Field, Vole.Font, Vole.Jpeg, Vole.Model, Vole.Orbit, Vole.Pad, Vole.Path, Vole.Png, Vole.Shader, Vole.Text, Vole.Webp, Vole.World]
   # They have docs too: lists of items and events, structs, and the raw calls of Vulkan, where a wrong handle ends the BEAM as in C.
   @docs [Vole.Card.Buffer, Vole.Card.Image, Vole.Card.Sampler, Vole.Event, Vole.Filter, Vole.Filter.At, Vole.Filter.Own, Vole.Filter.Values, Vole.Items, Vole.Screen, Vole.Shader.Hit, Vole.Vk, Vole.Vk.Call, Vole.Vk.Door, Vole.Vk.Pack]
   # Not here: what ends `Vole` or starts it, and what a supervisor calls.
@@ -136,6 +137,7 @@ defmodule Vole.WrongTest do
     File.write!(axes, Vole.Test.Fonts.font("Axes", ~c"ab", axes: [{"wght", 100, 400, 900}]))
     [png, png2] = for n <- ["wrong.png", "wrong2.png"], do: TestSetup.out(n)
     Vole.Png.write(png2, 2, <<0::128>>)
+    model = Vole.Test.Gltf.write(Vole.Test.Gltf.triangle(), "wrong.glb")
     jpg = Elixir.Path.expand("images/444.jpg", __DIR__)
     webp = Elixir.Path.expand("images/lossless.webp", __DIR__)
     {:ok, pad} = Vole.Pad.start_link(self())
@@ -221,6 +223,7 @@ defmodule Vole.WrongTest do
       {Card, :image, [{:screen, 0.5}, []]},
       {Card, :image, [{:file, jpg}, []]},
       {Card, :sampler, [[filter: :linear, wrap: :clamp, compare: :less]]},
+      {Card, :sampler, [[wrap: {:repeat, :mirror}, anisotropy: 8]]},
       {Card, :write, [buffer, <<0::128>>, 4]},
       {Card, :write, [image, <<0::32>>, {1, 1, 1, 1}]},
       {Card, :read, [buffer]},
@@ -233,6 +236,18 @@ defmodule Vole.WrongTest do
       {Card, :free, [free]},
       {Vole, :beat, [[window: :main]]},
       {Vole.Png, :clear?, [<<1, 2, 3, 4>>]},
+      {Vole.Model, :load, [model, [owner: me, max_bytes: 1_000_000]]},
+      {Vole.Model, :load!, [model, [owner: me, max_bytes: 1_000_000]]},
+      {Vole.Model, :free, [Vole.Model.load!(model)]},
+      {Vole.Orbit, :around, [Vole.Model.load!(model)]},
+      {Vole.Orbit, :event, [%Vole.Orbit{drag: {:left, 1, 1}}, {:mouse, :move, 3, 3}]},
+      {Vole.Orbit, :event, [%Vole.Orbit{}, {:mouse, :down, :right, 3, 3}]},
+      {Vole.Orbit, :event, [%Vole.Orbit{}, {:wheel, :up_down, 1.0}]},
+      {Vole.Orbit, :event, [%Vole.Orbit{}, {:size, 64, 64}]},
+      {Vole.World, :show, [[], [camera: Vole.Orbit.around(Vole.Model.load!(model)), window: :main, samples: 1, back: "2b2118", tone: :none]]},
+      {Vole.World, :show, [[{:model, Vole.Model.load!(model)}, {:sun, {1, -1, 0}}], []]},
+      {Vole.World, :show, [[{:model, Vole.Model.load!(model), at: {1, 1, 1}, turn: {{0, 1, 0}, 0.5}, scale: 2, matrix: {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 3, 3, 3, 1}}], []]},
+      {Vole.World, :passes, [[{:model, Vole.Model.load!(model), turn: 0.5}, {:sun, {1, -1, 0}, light: 1.0, color: "ffffff"}], [camera: %Vole.Orbit{}, samples: 4, back: "2b2118", tone: :neutral]]},
       {Vole.Field, :new, [[text: "ab", id: :page, max: 9, lines: false, focus: false, font: @font, size: 16, direction: :auto, wrap: true, kind: :text, read_only: false, tab: :insert, pad: 6, scale: 1.0, spans: nil]]},
       {Vole.Field, :text, [field]},
       {Vole.Field, :selection, [field]},

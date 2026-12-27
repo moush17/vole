@@ -140,7 +140,7 @@ defmodule Vole do
   - `clear: true` takes half floats first, and Windows shows their white darker, with 80 nits, while HDR is on. On a screen with only 10 bits for a color, the alpha has four steps.
   - `read/1` gives the numbers for the screen with 8 bits each. With `window: false`, these are always the ones of Display P3, or for `:hdr` the ones that a screen with HDR takes: the colors of BT.2020, a standard with more colors than Display P3, on the curve PQ, which gives each number its nits.
 
-  `without:` is for tests: the card then looks like a smaller one. It is a list with names of extensions that Vole uses, and `:second_queue`.
+  `without:` is for tests: the card then looks like a smaller one. It is a list with names of extensions that Vole uses, `:second_queue` and `:anisotropy`.
   """
   def open(opts \\ []) do
     {supervisor, opts} = Vole.Options.pop!(opts, :supervisor, nil)
@@ -1116,7 +1116,7 @@ defmodule Vole do
       why = Vole.Units.wrong(opts[:scale], opts[:window]) -> raise ArgumentError, "scale: is #{why}, and not #{inspect(opts[:scale], limit: 5, printable_limit: 80)}"
       opts[:color] not in [:srgb, :p3, :hdr] -> raise ArgumentError, "color: is :srgb, :p3 or :hdr, and not #{inspect(opts[:color])}"
       opts[:layer] not in [nil, true, false] -> raise ArgumentError, "layer: is true or false, and not #{inspect(opts[:layer])}"
-      not (opts[:without] == nil or is_list(opts[:without]) and Enum.all?(opts[:without], &(is_binary(&1) or &1 == :second_queue))) -> raise ArgumentError, "without: is a list with names of extensions and :second_queue, and not #{inspect(opts[:without], limit: 5, printable_limit: 80)}"
+      not (opts[:without] == nil or is_list(opts[:without]) and Enum.all?(opts[:without], &(is_binary(&1) or &1 in [:second_queue, :anisotropy]))) -> raise ArgumentError, "without: is a list with names of extensions, :second_queue and :anisotropy, and not #{inspect(opts[:without], limit: 5, printable_limit: 80)}"
       not (opts[:features] == nil or Keyword.keyword?(opts[:features]) and Enum.all?(opts[:features], fn {_, f} -> is_map(f) and Enum.all?(f, &match?({name, on} when is_atom(name) and is_boolean(on), &1)) end)) ->
         raise ArgumentError, "features: is a list such as [core: %{shaderInt64: true}], and not #{inspect(opts[:features], limit: 5, printable_limit: 80)}"
       opts[:log] != 0 and opts[:log] not in 16..1_000_000 -> raise ArgumentError, "not a number of frames for the log: #{inspect(opts[:log])}"

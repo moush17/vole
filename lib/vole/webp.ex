@@ -27,6 +27,18 @@ defmodule Vole.Webp do
     {__MODULE__, why} -> raise ArgumentError, "#{path} #{why}"
   end
 
+  @doc false
+  # The width and the height that the head of a file says, or nil. It reads no pixel.
+  def size(<<"RIFF", _::little-32, "WEBP", rest::binary>>) do
+    case parts(rest, %{}) do
+      %{"ANMF" => _, "VP8X" => <<_, _::24, w::little-24, h::little-24, _::binary>>} -> {w + 1, h + 1}
+      all -> area(all)
+    end
+  catch
+    {__MODULE__, _} -> nil
+  end
+  def size(_), do: nil
+
   defp wrong(why), do: throw({__MODULE__, why})
   defp broken(why), do: wrong("is a broken WebP file: #{why}")
 
@@ -50,7 +62,9 @@ defmodule Vole.Webp do
     with <<_, _::24, w::little-24, h::little-24>> <- all["VP8X"], <<x::little-24, y::little-24, fw::little-24, fh::little-24, _::24, _, data::binary>> <- frame,
          {w, h, x, y, fw, fh} = {w + 1, h + 1, x * 2, y * 2, fw + 1, fh + 1}, true <- x + fw <= w and y + fh <= h do
       limit(w, h)
-      {^fw, ^fh, pixels} = with({a, b, _} when {a, b} != {fw, fh} <- data |> parts(%{}) |> Map.delete("ANMF") |> picture(), do: broken("its first picture has another size"))
+      first = data |> parts(%{}) |> Map.delete("ANMF")
+      area(first) == {fw, fh} || broken("its first picture has another size")
+      {^fw, ^fh, pixels} = picture(first)
       {left, right} = {:binary.copy(<<0>>, x * 4), :binary.copy(<<0>>, (w - x - fw) * 4)}
       rows = for <<row::binary-size(^fw * 4) <- pixels>>, do: [left, row, right]
       {w, h, IO.iodata_to_binary([:binary.copy(<<0>>, y * w * 4), rows, :binary.copy(<<0>>, (h - y - fh) * w * 4)])}
@@ -59,16 +73,19 @@ defmodule Vole.Webp do
     end
   end
   defp picture(%{"VP8L" => data} = all) do
-    {w, h} = Lossless.size(data)
+    {w, h} = area(all)
     check(all, w, h)
     {w, h, data |> binary_part(5, byte_size(data) - 5) |> Lossless.read(w, h)}
   end
   defp picture(%{"VP8 " => data} = all) do
-    {w, h} = Lossy.size(data)
+    {w, h} = area(all)
     check(all, w, h)
     {w, h, Lossy.read(data, w, h, all["ALPH"] && alpha(all["ALPH"], w, h))}
   end
-  defp picture(_), do: broken("it has no picture")
+
+  defp area(%{"VP8L" => data}), do: Lossless.size(data)
+  defp area(%{"VP8 " => data}), do: Lossy.size(data)
+  defp area(_), do: broken("it has no picture")
 
   defp check(all, w, h) do
     limit(w, h)

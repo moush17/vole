@@ -1,6 +1,6 @@
 # Limits
 
-This is version 0.2. Names and options can still change before 1.0.
+This is version 0.3. Names and options can still change before 1.0.
 
 ## Not tested
 
@@ -33,6 +33,13 @@ This is version 0.2. Names and options can still change before 1.0.
 - Emoji have color when their font has `COLR`, `CBDT` or `sbix` pictures. The table `SVG ` is not read. New emoji take about 5 ms each, and a rare flag up to 1 s.
 - All pictures that show have room for about 20,000 different small letters of size 18. When they do not fit, `Vole.show` raises, and the old pictures stay.
 - Letters have smooth edges in gray, with no ClearType.
+
+## 3D
+
+- A world has one sun and a plain sky. It has no shadows, no lamps and no light from a picture.
+- `Vole.Model` reads glTF 2.0 files. It leaves out their movement, bones, cameras and lights, and their points and lines. A file that needs a compressed form (Draco, meshopt, KTX2) gives an error.
+- Clear parts stand in order by the middle of their box, so two that go through each other can be in the wrong order. They do not bend what is behind them.
+- Each part of each model is one draw, and a world has at most 21,841 parts.
 
 ## Pictures
 

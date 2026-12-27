@@ -19,10 +19,10 @@ defmodule Vole.Card.Passes do
   @index {[:VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT], [:VK_ACCESS_2_INDEX_READ_BIT]}
 
   @black {0.0, 0.0, 0.0, 1.0}
-  @render [to: :screen, clear: @black, depth: nil, samples: 1, reads: [], name: nil]
-  @draw [count: nil, instances: 1, indices: nil, push: [], blend: :none, cull: :none, depth: :less]
+  @render [to: :screen, clear: @black, depth: nil, clear_depth: 1.0, samples: 1, reads: [], name: nil]
+  @draw [count: nil, first: 0, instances: 1, indices: nil, push: [], blend: :none, cull: :none, depth: :less]
   @corners 268_435_456
-  @compares %{less: :VK_COMPARE_OP_LESS, less_equal: :VK_COMPARE_OP_LESS_OR_EQUAL, equal: :VK_COMPARE_OP_EQUAL, always: :VK_COMPARE_OP_ALWAYS}
+  @compares %{less: :VK_COMPARE_OP_LESS, less_equal: :VK_COMPARE_OP_LESS_OR_EQUAL, equal: :VK_COMPARE_OP_EQUAL, always: :VK_COMPARE_OP_ALWAYS, greater: :VK_COMPARE_OP_GREATER}
 
   @doc "The passes as maps with all options. It raises for each mistake that shows without the card. `place` is `:scene` or `:run`."
   def check!(passes, place, objects) do
@@ -47,6 +47,8 @@ defmodule Vole.Card.Passes do
       image!(t, objects, "to:").format != :depth || bad(":depth is no color. Give #{name(t)} as depth:")
     end
     o.depth in [nil, true] or image!(o.depth, objects, "depth:").format == :depth || bad("depth: takes true or an image of the format :depth, and not #{name(o.depth)}")
+    is_number(o.clear_depth) and o.clear_depth >= 0 and o.clear_depth <= 1 || bad("clear_depth: is a number from 0.0 to 1.0, and not #{inspect(o.clear_depth)}")
+    o.depth != nil or not Keyword.has_key?(opts, :clear_depth) || bad("this pass has clear_depth: and no depth:. Give it depth: true")
     draws = for d <- draws, do: draw(d, o.depth, to, place, objects)
     for d <- draws, h <- [d.indices | inside(d.push)] ++ handles(o.reads, objects), h != nil, h in [o.depth | to], do: bad("the pass #{inspect(o.name)} draws into #{name(h)} and reads it. Draw into a second image")
     Map.merge(o, %{kind: :render, place: place, draws: draws, to: to, reads: handles(o.reads, objects)})
@@ -80,6 +82,7 @@ defmodule Vole.Card.Passes do
     if fragment != nil or to != [], do: shader!(fragment, 4, "{:draw, vertex, fragment, _}")
     is_integer(o.count) and o.count >= 0 || bad("a draw needs count:, the number of its corners")
     is_integer(o.instances) and o.instances >= 0 || bad("instances: is a whole number, and not #{inspect(o.instances)}")
+    is_integer(o.first) and o.first >= 0 and o.first + o.count <= 0xFFFFFFFF || bad("first: is the number of the first index or corner, from 0 on, and not #{inspect(o.first)}")
     # One such draw takes seconds, and then the system takes the card away from all programs.
     o.count * o.instances <= @corners || bad("count: times instances: is at most #{@corners} in one draw, and not #{o.count} x #{o.instances}. Take more draws, and more passes")
     o.blend in [:none, :alpha, :add, :screen] || bad("blend: is :none, :alpha, :add or :screen, and not #{inspect(o.blend)}")
@@ -89,7 +92,7 @@ defmodule Vole.Card.Passes do
     is_map_key(@compares, compare) || bad("depth: of a draw is one of #{inspect(Map.keys(@compares))}, or {one, :read}, and not #{inspect(o.depth)}")
     if o.indices do
       match?(%Buffer{}, o.indices) || bad("indices: is a buffer, and not #{inspect(o.indices)}")
-      o.count * 4 <= objects.(o.indices).size || bad("count: is #{o.count}, and #{name(o.indices)} has only #{div(objects.(o.indices).size, 4)} indices of 32 bits")
+      (o.first + o.count) * 4 <= objects.(o.indices).size || bad("#{if o.first > 0, do: "first: and count: are #{o.first} and", else: "count: is"} #{o.count}, and #{name(o.indices)} has only #{div(objects.(o.indices).size, 4)} indices of 32 bits")
     end
     push!(o.push, [vertex, fragment], place, objects)
     Map.merge(o, %{vertex: vertex, fragment: fragment, depth: depth && {compare, keep}})
@@ -374,7 +377,7 @@ defmodule Vole.Card.Passes do
         else: %{imageView: view, imageLayout: layout, storeOp: store}))
     end
     given = if p.depth not in [nil, true], do: f.objects.(p.depth).level
-    depth = p.depth && Map.merge(%{imageLayout: @general, clearValue: %{depthStencil: %{depth: 1.0}}}, cond do
+    depth = p.depth && Map.merge(%{imageLayout: @general, clearValue: %{depthStencil: %{depth: p.clear_depth * 1.0}}}, cond do
       many and given != nil -> %{imageView: f.own[own(p, f.size, :depth)], loadOp: op, storeOp: gone, resolveMode: :VK_RESOLVE_MODE_SAMPLE_ZERO_BIT, resolveImageView: given, resolveImageLayout: @general}
       given != nil -> %{imageView: given, loadOp: op, storeOp: store}
       true -> %{imageView: f.own[own(p, f.size, :depth)], loadOp: :VK_ATTACHMENT_LOAD_OP_CLEAR, storeOp: gone}
@@ -385,9 +388,9 @@ defmodule Vole.Card.Passes do
        [{:vkCmdBindPipeline, [f.list, :VK_PIPELINE_BIND_POINT_GRAPHICS, f.pipes[pipeline(p, d)]]}, push(d.push, f, size),
         if d.indices do
           b = f.objects.(d.indices)
-          [{:vkCmdBindIndexBuffer, [f.list, b.vk, b.at, :VK_INDEX_TYPE_UINT32]}, {:vkCmdDrawIndexed, [f.list, d.count, d.instances, 0, 0, 0]}]
+          [{:vkCmdBindIndexBuffer, [f.list, b.vk, b.at, :VK_INDEX_TYPE_UINT32]}, {:vkCmdDrawIndexed, [f.list, d.count, d.instances, d.first, 0, 0]}]
         else
-          {:vkCmdDraw, [f.list, d.count, d.instances, 0, 0]}
+          {:vkCmdDraw, [f.list, d.count, d.instances, d.first, 0]}
         end]
      end, for({head, draws} <- p[:runs] || [], do: {:draws, [f.list, f.layout, filled(head, f, size), draws]}), {:vkCmdEndRendering, [f.list]}]
   end

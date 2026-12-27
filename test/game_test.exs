@@ -120,6 +120,8 @@ defmodule GameTest do
     send(game.pid, {:vole, :close})
     Task.await(game)
     refute Process.whereis(Vole)
+    # The supervisor ends with the game, a moment later.
+    Enum.find(1..500, fn _ -> Process.whereis(Walk.Supervisor) == nil || Process.sleep(10) != :ok end)
     # Without a card there is no Vole any more, so the loop ends.
     game = main.()
     wait.(wait, 30)

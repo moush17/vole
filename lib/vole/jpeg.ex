@@ -38,6 +38,21 @@ defmodule Vole.Jpeg do
     {__MODULE__, why} -> raise ArgumentError, "#{path} #{why}"
   end
 
+  @doc false
+  # The width and the height that the head of a file says, or nil. It goes the way of `marks/2` to the first frame, and reads no pixel.
+  def size(<<255, 0xD8, rest::binary>>) do
+    head(rest)
+  catch
+    {__MODULE__, _} -> nil
+  end
+  def size(_), do: nil
+  defp head(<<255, 255, rest::binary>>), do: head(<<255, rest::binary>>)
+  defp head(<<255, m, _::24, high::16, w::16, _::binary>>) when m in 0xC0..0xC2, do: {w, high}
+  defp head(<<255, m, rest::binary>>) when m in [0, 1] or m in 0xD0..0xD8, do: head(rest)
+  defp head(<<255, m, n::16, _::binary-size(n - 2), rest::binary>>) when m not in [0xD9, 0xDA], do: head(rest)
+  defp head(<<255, _::binary>>), do: nil
+  defp head(rest), do: if(:binary.match(rest, <<255>>) == :nomatch, do: nil, else: rest |> to_mark() |> head())
+
   defp wrong(why), do: throw({__MODULE__, why})
   defp broken(why), do: wrong("is a broken JPEG file: #{why}")
   defp early, do: broken("it ends too early")
