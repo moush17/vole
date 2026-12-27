@@ -14,10 +14,8 @@ cd hello
 Open `mix.exs` and put this line into the list of `deps`:
 
 ```elixir
-{:vole, github: "moush17/vole"}
+{:vole, "~> 0.1"}
 ```
-
-It builds a small native part, so it needs a C++ compiler: on Windows "Desktop development with C++" of the Visual Studio Build Tools, and on Linux `g++`.
 
 Then call `mix deps.get`, and after it `mix compile`.
 

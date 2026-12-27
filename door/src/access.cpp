@@ -645,7 +645,8 @@ public:
     // -- IRawElementProviderFragment
     HRESULT STDMETHODCALLTYPE Navigate(NavigateDirection direction, IRawElementProviderFragment** it) override {
         return answer(it, [&]() -> IRawElementProviderFragment* {
-            constexpr Way ways[] = {Way::parent, Way::next, Way::before, Way::first, Way::last};
+            // `static`, because Visual C++ 2022 does not let the lambda below read it without that.
+            static constexpr Way ways[] = {Way::parent, Way::next, Way::before, Way::first, Way::last};
             if (direction < NavigateDirection_Parent || direction > NavigateDirection_LastChild) throw Failed{E_INVALIDARG};
             const auto [there, root] = place.look([&](const reader::Tree& tree, uint64_t number) { return std::pair{tree.go(number, ways[direction]), tree.root}; });
             return there && there == root ? new Element(place.space, 0) : fragment(there);

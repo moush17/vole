@@ -3,7 +3,7 @@ defmodule Vole.MixProject do
 
   def project do
     [app: :vole, version: "0.1.0", elixir: "~> 1.20", deps: deps(Mix.env()), compilers: [:vole_door | Mix.compilers()], aliases: ["hex.build": [&whole!/1, "hex.build"], "hex.publish": [&whole!/1, "hex.publish"]], test_ignore_filters: [~r"^test/support/", ~r"^test/card_speed.exs$"],
-     description: "A Vulkan 1.4 window for Elixir programs on Windows and on Linux with Wayland, and pictures with no window",
+     description: "Windows and pictures for Elixir programs, drawn with Vulkan. For Windows and for Linux with Wayland.",
      # Vole is MIT, and the others are those of the files in registry/.
      package: [licenses: ["MIT", "MIT-Modern-Variant", "Unicode-3.0", "HPND-sell-variant", "BSD-3-Clause"], links: %{"GitHub" => "https://github.com/moush17/vole"}, files: files()],
      docs: docs()]

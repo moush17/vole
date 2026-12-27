@@ -180,7 +180,7 @@ apt-get update
 apt-get install -y libvulkan1 mesa-vulkan-drivers fonts-dejavu-core
 ```
 
-A dependency from git builds its native part, so it needs `g++` too. Where no driver is there, `mix test --exclude card` runs the tests that need none.
+Where no driver is there, `mix test --exclude card` runs the tests that need none.
 
 ## What these tests do not say
 

@@ -2,18 +2,19 @@
 
 - Elixir 1.20 or newer, with a 64-bit Erlang
 - A driver for Vulkan 1.4
-- A C++ compiler, until Vole is on Hex. You need no Vulkan SDK
+
+You need no C++ compiler and no Vulkan SDK.
 
 ## Windows
 
-A new driver of the graphics card has Vulkan 1.4. For the compiler, install the [Visual Studio Build Tools](https://visualstudio.microsoft.com/downloads/) with "Desktop development with C++".
+A new driver of the graphics card has Vulkan 1.4.
 
 ## Linux
 
 On Debian 13 and on Ubuntu 24.04 with its updates, this is all of it:
 
 ```
-apt-get install g++ libvulkan1 mesa-vulkan-drivers fonts-dejavu-core
+apt-get install libvulkan1 mesa-vulkan-drivers fonts-dejavu-core
 ```
 
 - Mesa has Vulkan 1.4 from version 25.0 on. It can draw on the processor too, so no graphics card is needed.
@@ -23,11 +24,12 @@ apt-get install g++ libvulkan1 mesa-vulkan-drivers fonts-dejavu-core
 
 ## The native part
 
-Vole has a small part in C++. From GitHub, `mix compile` builds it. The package for Hex, which is not there yet, brings a ready one for Windows and Linux.
+Vole has a small part in C++. `mix compile` gets a ready one from the release on GitHub, for Windows and for Linux with glibc, and checks its SHA-256.
 
 - `VOLE_DOORS` can name another place for the download: a folder, as a whole path, or an address of your own. So a computer with no internet can compile Vole too.
 - `VOLE_BUILD_DOOR=1 mix deps.compile vole --force` builds it from source with a C++ compiler. In PowerShell, call `$env:VOLE_BUILD_DOOR = "1"` first.
 - A system with no built part, such as Alpine Linux, always builds from source.
+- The compiler for that is `g++` on Linux, and on Windows the [Visual Studio Build Tools](https://visualstudio.microsoft.com/downloads/) with "Desktop development with C++".
 - With `MIX_TARGET`, as for Nerves, Vole builds no native part, and `VOLE_DOOR` names the file of one, without its `.so`.
 
 ## What the driver must have

@@ -15,7 +15,7 @@ On Debian and Ubuntu, these packages have it all:
 apt-get install libvulkan1 mesa-vulkan-drivers fonts-dejavu-core
 ```
 
-Mesa must be version 25.0 or newer. Debian 13 has it, and so has Ubuntu 24.04 with its updates. Add `{:vole, github: "moush17/vole"}` to `deps` in `mix.exs`, and call `mix deps.get`. It builds a small native part, so it also needs `g++`.
+Mesa must be version 25.0 or newer. Debian 13 has it, and so has Ubuntu 24.04 with its updates. Add `{:vole, "~> 0.1"}` to `deps` in `mix.exs`, and call `mix deps.get`.
 
 ## The chart
 
@@ -115,7 +115,6 @@ Then each process can call `Hello.Chart.png/2`, also many at the same time. In a
 - A wrong item raises in the process that asked, and Vole goes on.
 - A fault in a driver can end the whole BEAM. When your server must not stop, give Vole a BEAM of its own, or send an SVG.
 - With a font of your own, a chart looks the same on each server: `fonts: %{reg: Application.app_dir(:hello, "priv/Inter.ttf")}` in `Vole.open/1`, and the same option in `Vole.svg/3` and `Vole.pdf/2`. `app_dir` finds the file in a release too.
-- `g++` is only for `mix compile`. The server that runs the release needs no compiler.
 
 ## Next
 

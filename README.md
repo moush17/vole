@@ -22,10 +22,10 @@ A picture is a list. Any process can show one, and Vole keeps it on the screen u
 
 ## Try it
 
-You need Elixir 1.20, a driver for Vulkan 1.4 and a C++ compiler ([details](guides/system.md)). Add this to `deps` in `mix.exs`:
+You need Elixir 1.20 and a driver for Vulkan 1.4 ([details](guides/system.md)). Add this to `deps` in `mix.exs`:
 
 ```elixir
-{:vole, github: "moush17/vole"}
+{:vole, "~> 0.1"}
 ```
 
 Then run `mix deps.get` and `mix run hello.exs`.
