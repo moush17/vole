@@ -1,6 +1,6 @@
 # Vole
 
-Windows and pictures for Elixir, drawn on the graphics card. For Windows and for Linux with Wayland.
+Windows and pictures for Elixir, drawn on the graphics card. For Windows and for Linux with Wayland, not for macOS.
 
 ![The demo: a sheet of paper with a title, two lines of text, a thin line and a wave](demo/demo.png)
 
