@@ -36,7 +36,8 @@ defmodule Gen do
     patterns = calls |> Map.values() |> Enum.map(& &1.pattern) |> Enum.uniq() |> Enum.sort()
 
     write("lib/vole/vk/layout.ex", "Vole.Vk.Layout", """
-      @moduledoc "Struct name to {size, align, :struct | :union, sType, members, counts}. A member is {name, offset, type}."
+      @moduledoc false
+      # Struct name to {size, align, :struct | :union, sType, members, counts}. A member is {name, offset, type}.
       @structs #{lit(structs)}
       @aliases #{lit(aliases)}
       def structs, do: @structs
@@ -44,7 +45,8 @@ defmodule Gen do
       def get(name), do: @structs[name] || @structs[@aliases[name]] || raise(ArgumentError, "no Vulkan struct " <> inspect(name))
     """)
     write("lib/vole/vk/const.ex", "Vole.Vk.Const", """
-      @moduledoc "Each constant of Vulkan by name, and the names of each enum by value."
+      @moduledoc false
+      # Each constant of Vulkan by name, and the names of each enum by value.
       @values #{lit(consts.values)}
       @names #{lit(consts.names)}
       def values, do: @values
@@ -52,7 +54,8 @@ defmodule Gen do
       def name(enum, value), do: @names[enum][value] || value
     """)
     write("lib/vole/vk/commands.ex", "Vole.Vk.Commands", """
-      @moduledoc "Each call: its argument pattern, result type, parameters, level and the versions and extensions that have it."
+      @moduledoc false
+      # Each call: its argument pattern, result type, parameters, level and the versions and extensions that have it.
       @calls #{lit(calls)}
       @aliases #{lit(call_aliases)}
       @patterns #{lit(patterns)}

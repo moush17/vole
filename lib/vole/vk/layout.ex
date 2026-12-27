@@ -1,7 +1,8 @@
 # Made by gen/gen.exs from Vulkan's registry. Do not edit.
 # The registry is Copyright 2015-2026 The Khronos Group Inc., SPDX-License-Identifier: Apache-2.0 OR MIT
 defmodule Vole.Vk.Layout do
-  @moduledoc "Struct name to {size, align, :struct | :union, sType, members, counts}. A member is {name, offset, type}."
+  @moduledoc false
+  # Struct name to {size, align, :struct | :union, sType, members, counts}. A member is {name, offset, type}.
   @structs %{
     :StdVideoAV1CDEF => {34, 1, :struct, nil, [{:cdef_damping_minus_3, 0, :u8}, {:cdef_bits, 1, :u8}, {:cdef_y_pri_strength, 2, {:array, 8, :u8}}, {:cdef_y_sec_strength, 10, {:array, 8, :u8}}, {:cdef_uv_pri_strength, 18, {:array, 8, :u8}}, {:cdef_uv_sec_strength, 26, {:array, 8, :u8}}], []},
     :StdVideoAV1ColorConfig => {24, 4, :struct, nil, [{:flags, 0, {:struct, :StdVideoAV1ColorConfigFlags}}, {:BitDepth, 4, :u8}, {:subsampling_x, 5, :u8}, {:subsampling_y, 6, :u8}, {:reserved1, 7, :u8}, {:color_primaries, 8, {:enum, :StdVideoAV1ColorPrimaries}}, {:transfer_characteristics, 12, {:enum, :StdVideoAV1TransferCharacteristics}}, {:matrix_coefficients, 16, {:enum, :StdVideoAV1MatrixCoefficients}}, {:chroma_sample_position, 20, {:enum, :StdVideoAV1ChromaSamplePosition}}], []},

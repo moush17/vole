@@ -43,6 +43,11 @@ class Screen {
     }
 
 public:
+    Screen() = default;
+    /// Only the last copy opened an adapter.
+    Screen(const Screen&) = default;
+    Screen& operator=(const Screen&) = delete;
+    ~Screen() { close(); }
     /// Waits for one refresh, or 8 ms when Windows says that it cannot.
     void wait(uint64_t hwnd) {
         // Also for a minimized window.
@@ -63,41 +68,54 @@ public:
 } // namespace
 
 void sleep_exactly(std::chrono::nanoseconds time) {
+    struct Timer {
+        HANDLE handle = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+        ~Timer() {
+            if (handle) CloseHandle(handle);
+        }
+    };
     // Each thread has its own, because a second wait would set the timer of the first one again.
-    thread_local const HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    thread_local const Timer own{};
+    const HANDLE timer = own.handle;
     LARGE_INTEGER due;
     due.QuadPart = -time.count() / 100;
     if (due.QuadPart >= 0) return;
     if (!timer || !SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE) || WaitForSingleObject(timer, 1000) != WAIT_OBJECT_0) std::this_thread::sleep_for(time);
 }
 
-bool game_priority() {
+GamePriority::GamePriority() {
     DWORD index = 0;
-    return AvSetMmThreadCharacteristicsW(L"Games", &index) != nullptr;
+    on = AvSetMmThreadCharacteristicsW(L"Games", &index);
+}
+GamePriority::~GamePriority() {
+    if (on) AvRevertMmThreadCharacteristics(on);
 }
 
-/// What the two threads share: the window whose refresh the frame thread wants (0: none), and how many refreshes came.
+/// What the two threads share: the window whose refresh the frame thread wants (0: none), how many refreshes came, and if
+/// the frame thread is gone.
 struct Blank::Asked {
     std::mutex lock;
     std::condition_variable changed;
     uint64_t window = 0, came = 0;
+    bool over = false;
 };
 
 Blank::Blank()
     : Blank([]() -> Wait {
-          game_priority();
           return [screen = Screen()](uint64_t window) mutable { screen.wait(window); };
       }) {}
 
 Blank::Blank(std::function<Wait()> make) : asked(std::make_shared<Asked>()) {
     // When Windows gives no thread, each wait ends after its time limit.
     start(L"refresh", [make = std::move(make), asked = asked] {
+        const GamePriority game{};
         const Wait wait = make();
         for (;;) {
             uint64_t window;
             {
                 std::unique_lock lock(asked->lock);
-                asked->changed.wait(lock, [&] { return asked->window != 0; });
+                asked->changed.wait(lock, [&] { return asked->window != 0 || asked->over; });
+                if (asked->over) return;
                 window = std::exchange(asked->window, 0);
             }
             wait(window);
@@ -110,10 +128,28 @@ Blank::Blank(std::function<Wait()> make) : asked(std::make_shared<Asked>()) {
     });
 }
 
-void Blank::wait(uint64_t window) {
+Blank::~Blank() {
+    {
+        std::lock_guard lock(asked->lock);
+        asked->over = true;
+    }
+    asked->changed.notify_all();
+}
+
+bool Blank::wait(uint64_t window, const std::atomic<bool>* until) {
     std::unique_lock lock(asked->lock);
     asked->window = window;
     const uint64_t before = asked->came;
     asked->changed.notify_all();
-    blind = !asked->changed.wait_for(lock, blind ? BLIND : PATIENCE_FOR_REFRESH, [&] { return asked->came != before; });
+    const auto woken = [&] { return asked->came == before && until && *until; };
+    const bool ended = asked->changed.wait_for(lock, blind ? BLIND : PATIENCE_FOR_REFRESH, [&] { return asked->came != before || woken(); });
+    // The refresh of this wait counts for the next one then.
+    if (woken()) return false;
+    blind = !ended;
+    return true;
+}
+void Blank::wake(uint64_t) {
+    // The lock, so the waiting thread does not look just before the change and sleep just after it.
+    { std::lock_guard lock(asked->lock); }
+    asked->changed.notify_all();
 }

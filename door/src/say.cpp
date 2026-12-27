@@ -14,10 +14,10 @@ struct Data {
 constexpr size_t MEMORY_REPORT = 64;
 
 std::string_view text(const char* p) { return p ? std::string_view(p) : std::string_view(); }
-const ErlNifPid& process(void* user) { return *static_cast<const ErlNifPid*>(user); }
+const ErlNifPid& process(void* user) { return hears_instead ? *hears_instead : *static_cast<const ErlNifPid*>(user); }
 
 /// {:vulkan, severity, types, id, text}. 0 tells Vulkan to go on with the call.
-uint32_t __stdcall utils(uint32_t severity, uint32_t types, const Data* d, void* user) {
+uint32_t utils(uint32_t severity, uint32_t types, const Data* d, void* user) {
     nif::send(process(user), [&](Env e) {
         return nif::tuple(e, {nif::atom(e, "vulkan"), nif::number(e, severity), nif::number(e, types), nif::binary(e, text(d->id_name)), nif::binary(e, text(d->message))});
     });
@@ -25,13 +25,13 @@ uint32_t __stdcall utils(uint32_t severity, uint32_t types, const Data* d, void*
 }
 
 /// The older form of the same: {:vulkan_report, flags, layer, text}.
-uint32_t __stdcall report(uint32_t flags, int32_t, uint64_t, size_t, int32_t, const char* layer, const char* message, void* user) {
+uint32_t report(uint32_t flags, int32_t, uint64_t, size_t, int32_t, const char* layer, const char* message, void* user) {
     nif::send(process(user), [&](Env e) { return nif::tuple(e, {nif::atom(e, "vulkan_report"), nif::number(e, flags), nif::binary(e, text(layer)), nif::binary(e, text(message))}); });
     return 0;
 }
 
 /// {:vulkan_memory, bytes of VkDeviceMemoryReportCallbackDataEXT}.
-void __stdcall memory(const uint8_t* data, void* user) {
+void memory(const uint8_t* data, void* user) {
     nif::send(process(user), [&](Env e) { return nif::tuple(e, {nif::atom(e, "vulkan_memory"), nif::binary(e, data, MEMORY_REPORT)}); });
 }
 } // namespace

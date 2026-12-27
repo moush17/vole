@@ -1,5 +1,6 @@
 defmodule Vole.Raster do
-  @moduledoc "Turns outlines into coverage, one byte for each pixel. It makes the letters and the paper once, and the card draws them."
+  @moduledoc false
+  # Turns outlines into coverage, one byte for each pixel. It makes the letters once, and the card draws them.
 
   # Closed polygons ([{x, y}, ...]) to {x, y, w, [row]}: one coverage byte per pixel, nonzero winding, 16 lines per pixel.
   @sub 16
@@ -22,6 +23,8 @@ defmodule Vole.Raster do
     end
     {l, t, w, rows}
   end
+  @doc "How much work `fill/1` has with polygons: about one entry for each edge on each of its lines."
+  def work(polys), do: for(p <- polys, {{_, a}, {_, b}} <- Enum.zip(p, tl(p) ++ [hd(p)]), reduce: 0, do: (n -> n + abs(b - a) * @sub))
   @doc "The whole pixels that polygons touch: `{left, right, top, bottom}`."
   def box(polys) do
     {xs, ys} = polys |> Enum.concat() |> Enum.unzip()
@@ -52,36 +55,5 @@ defmodule Vole.Raster do
       [{x0 + nx, y0 + ny}, {x1 + nx, y1 + ny}, {x1 - nx, y1 - ny}, {x0 - nx, y0 - ny}]
     end
     fill(dots ++ segs)
-  end
-
-  @doc """
-  The hairs of the paper: a tile of 512 x 512 pixels, 4 bytes each (red, green, blue, alpha, premultiplied).
-  The random numbers start from a fixed seed, so each run makes the same hairs.
-  """
-  def paper do
-    size = 512
-    tones = {{107, 77, 34, 0.13}, {255, 250, 240, 0.34}}
-    {pixels, _} = Enum.reduce(0..2899, {%{}, 7}, fn i, {pixels, seed} ->
-      {[x, y, a, l1, l2, b], seed} = Enum.map_reduce(1..6, seed, fn _, s -> s = rem(s * 16807, 2147483647); {s / 2147483647, s} end)
-      {x, y, a, l, b} = {x * size, y * size, a * 6.283, 1.5 + l1 * l2 * 9, (b - 0.5) * 2.5}
-      {c, s} = {:math.cos(a), :math.sin(a)}
-      # A curve through a point beside the middle.
-      line = for k <- 0..4, t = k / 4, m = 2 * t * (1 - t), do: {x + (m / 2 + t * t) * c * l - m * s * b, y + (m / 2 + t * t) * s * l + m * c * b}
-      {left, top, _, rows} = stroke(line, 0.8)
-      {r, g, bl, alpha} = elem(tones, rem(i, 2))
-      new = for {row, dy} <- Enum.with_index(rows), {k, dx} <- Enum.with_index(:binary.bin_to_list(row)), k > 0, reduce: pixels do
-        pixels ->
-          k = k / 255 * alpha
-          # A hair over an edge comes back on the other side, so the tile has no seam.
-          at = Integer.mod(top + dy, size) * size + Integer.mod(left + dx, size)
-          {r0, g0, b0, a0} = Map.get(pixels, at, {0.0, 0.0, 0.0, 0.0})
-          Map.put(pixels, at, {r0 * (1 - k) + r * k, g0 * (1 - k) + g * k, b0 * (1 - k) + bl * k, a0 * (1 - k) + 255 * k})
-      end
-      {new, seed}
-    end)
-    for at <- 0..(size * size - 1), into: <<>> do
-      {r, g, b, a} = Map.get(pixels, at, {0.0, 0.0, 0.0, 0.0})
-      <<round(r), round(g), round(b), round(a)>>
-    end
   end
 end

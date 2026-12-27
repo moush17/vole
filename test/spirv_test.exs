@@ -1,9 +1,9 @@
 Code.require_file("support/setup.ex", __DIR__)
-Code.require_file("support/shaders.ex", __DIR__)
 
+# The language refuses a wrong type, so these two shaders are made by hand.
 defmodule SpirvTest do
   use ExUnit.Case, async: true
-  alias Vole.{Shaders, Spirv}
+  alias Vole.Spirv
   @moduletag skip: !Vole.TestSetup.validator()
 
   defp check(name, code) do
@@ -14,10 +14,6 @@ defmodule SpirvTest do
     after
       File.rm(file)
     end
-  end
-
-  test "each shader is right" do
-    for {f, 0} <- Shaders.__info__(:functions), do: assert({f, check(f, apply(Shaders, f, []))} == {f, {"", 0}})
   end
 
   test "a wrong type is refused" do

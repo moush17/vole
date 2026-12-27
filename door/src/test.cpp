@@ -34,5 +34,14 @@ int main() {
         b.wait(1);
         check("an exception ends its thread and not the program", b.blind);
     }
+    {
+        const auto count = std::make_shared<int>(0);
+        {
+            Blank b([count]() -> Blank::Wait { return [count](uint64_t) { ++*count; }; });
+            b.wait(1);
+        }
+        for (int i = 0; i < 100 && count.use_count() > 1; i++) std::this_thread::sleep_for(10ms);
+        check("the thread ends with its Blank", *count == 1 && count.use_count() == 1);
+    }
     return failed;
 }

@@ -1,11 +1,13 @@
 # This file also runs without mix, and a second start changes nothing.
 ExUnit.start()
 Code.require_file("support/setup.ex", __DIR__)
+Code.require_file("support/card.ex", __DIR__)
 
 defmodule Vole.Vk.AllTest do
   # All of Vulkan that this card has. One device holds almost all extensions, and each test uses it.
   # Nothing is freed at the end of a test, because the end of the BEAM frees it.
   use ExUnit.Case
+  import Vole.TestCard
   alias Vole.Vk
   alias Vole.Vk.{Call, Commands, Const, Door, Layout, Pack}
   @moduletag skip: Vole.TestSetup.skip()
@@ -15,26 +17,10 @@ defmodule Vole.Vk.AllTest do
   @left_out ["VK_EXT_buffer_device_address", "VK_NV_shading_rate_image"]
 
   setup_all do
-    keeper = spawn(fn -> keep([], []) end)
     # Counts the calls of each function of Vk, for the list of calls that ran.
     Code.ensure_loaded!(Vk)
     :erlang.trace_pattern({Vk, :_, :_}, true, [:call_count])
-    Call.bind()
-    {:VK_SUCCESS, [_, layers]} = Vk.vkEnumerateInstanceLayerProperties(:out, {:out, 64})
-    layer = for %{layerName: "VK_LAYER_KHRONOS_validation" = n} <- layers, do: n
-    IO.puts("\nthe validation layer is #{if layer == [], do: "NOT "}in this run")
-    {user, messenger, _, _} = Door.listen(keeper)
-    say = %{messageSeverity: [:VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT, :VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT],
-            messageType: [:VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT], pfnUserCallback: messenger, pUserData: user}
-    {:VK_SUCCESS, [_, found]} = Vk.vkEnumerateInstanceExtensionProperties(nil, :out, {:out, 1000})
-    ours = for e <- found, do: e.extensionName
-    {:VK_SUCCESS, [instance]} = Vk.vkCreateInstance(%{pApplicationInfo: %{apiVersion: :VK_API_VERSION_1_4}, ppEnabledLayerNames: layer,
-      ppEnabledExtensionNames: ours, pNext: [{:VkDebugUtilsMessengerCreateInfoEXT, say}]}, nil, :out)
-    Call.bind(instance)
-    {:VK_SUCCESS, [_]} = Vk.vkCreateDebugUtilsMessengerEXT(instance, say, nil, :out)
-    card = Vole.TestSetup.card(instance)
-    {:VK_SUCCESS, [_, found]} = Vk.vkEnumerateDeviceExtensionProperties(card, nil, :out, {:out, 1000})
-    theirs = for e <- found, do: e.extensionName
+    %{keeper: keeper, instance: instance, card: card, ours: ours, theirs: theirs} = start()
     {nil, [_, families]} = Vk.vkGetPhysicalDeviceQueueFamilyProperties(card, :out, {:out, 16})
     decode = Enum.find_index(families, &(Bitwise.band(&1.queueFlags, Const.get(:VK_QUEUE_VIDEO_DECODE_BIT_KHR)) != 0))
 
@@ -61,21 +47,6 @@ defmodule Vole.Vk.AllTest do
     on_exit(fn -> assert elem(kept(c.keeper), 0) == [] end)
   end
 
-  defp keep(said, ran) do
-    receive do
-      {:ran, names} -> keep(said, Enum.uniq(names) ++ ran)
-      {:ask, who} -> send(who, {:kept, Enum.reverse(said), ran}); keep([], ran)
-      # Two extensions of NVIDIA are private, and the layer does not know their names.
-      {:vulkan, _, _, "WARNING-CreateDevice-extension-not-found", text} = message ->
-        if text =~ "VK_NV_disk_cache_utils" or text =~ "VK_NV_internal_nvpresent", do: keep(said, ran), else: keep([message | said], ran)
-      message -> keep([message | said], ran)
-    end
-  end
-  defp kept(keeper) do
-    send(keeper, {:ask, self()})
-    receive do {:kept, said, ran} -> {said, ran} end
-  end
-
   # What only the registry's own file says: the system of each extension, its structs of features, and all of its text.
   defp registry do
     for [_, name, head, body] <- Regex.scan(~r/<extension name="(\w+)"([^>]*)>(.*?)<\/extension>/s, File.read!("registry/registry/vk.xml")), into: %{} do
@@ -90,10 +61,7 @@ defmodule Vole.Vk.AllTest do
     structs = for e <- extensions, {_, fs, _} <- [registry[e]], f <- fs, do: Map.get(Layout.aliases(), f, f)
     # A name without a maker at its end became a part of VkPhysicalDeviceVulkan1xFeatures, and both together are wrong.
     structs = core ++ (structs |> Enum.uniq() |> Enum.filter(&(to_string(&1) =~ ~r/Features[A-Z]+$/)))
-    {nil, [has]} = Vk.vkGetPhysicalDeviceFeatures2(card, {:one, %{pNext: for(s <- structs, do: {s, %{}})}})
-    queues = for f <- families, do: %{queueFamilyIndex: f, pQueuePriorities: [1.0]}
-    {:VK_SUCCESS, [device]} = Vk.vkCreateDevice(card, %{pQueueCreateInfos: queues, ppEnabledExtensionNames: extensions, pNext: [{:VkPhysicalDeviceFeatures2, has}]}, nil, :out)
-    device
+    device(card, extensions, structs, families)
   end
   defp addresses, do: for({n, _} <- Commands.calls(), Call.address(n), do: n)
 
@@ -127,7 +95,8 @@ defmodule Vole.Vk.AllTest do
 
   test "each call of the card's versions and extensions has an address", c do
     assert map_size(c.calls) == 764
-    assert for({n, :missing} <- c.calls, do: n) == []
+    # The software driver of Mesa names the extension of these two calls of Android on Linux, and has no address for them.
+    assert for({n, :missing} <- c.calls, do: n) -- [:vkGetAndroidHardwareBufferPropertiesANDROID, :vkGetMemoryAndroidHardwareBufferANDROID] == []
   end
 
   test "a compute shader adds the numbers of a buffer", c do
@@ -272,50 +241,6 @@ defmodule Vole.Vk.AllTest do
   end
 
   # --- the small things that the tests share ---
-  defp play(c, calls) do
-    send(c.keeper, {:ran, for({n, _} <- calls, do: n)})
-    Call.play(calls)
-  end
-
-  # `record` gets a new list of commands. Then the card runs the list once, with an end for the wait.
-  defp once(c, record) do
-    {:VK_SUCCESS, [pool]} = Vk.vkCreateCommandPool(c.device, %{queueFamilyIndex: 0}, nil, :out)
-    {:VK_SUCCESS, [[list]]} = Vk.vkAllocateCommandBuffers(c.device, %{commandPool: pool, commandBufferCount: 1}, {:out, 1})
-    {:VK_SUCCESS, []} = Vk.vkBeginCommandBuffer(list, %{flags: :VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT})
-    record.(list)
-    play(c, [{:vkCmdPipelineBarrier2, [list, %{pMemoryBarriers: [%{srcStageMask: :VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, srcAccessMask: :VK_ACCESS_2_MEMORY_WRITE_BIT,
-                                                                   dstStageMask: :VK_PIPELINE_STAGE_2_HOST_BIT, dstAccessMask: :VK_ACCESS_2_HOST_READ_BIT}]}]}])
-    {:VK_SUCCESS, []} = Vk.vkEndCommandBuffer(list)
-    {:VK_SUCCESS, [fence]} = Vk.vkCreateFence(c.device, %{}, nil, :out)
-    {:VK_SUCCESS, []} = Vk.vkQueueSubmit2(c.queue, 1, [%{pCommandBufferInfos: [%{commandBuffer: list}]}], fence)
-    assert {:VK_SUCCESS, []} = Vk.vkWaitForFences(c.device, 1, [fence], true, 5_000_000_000)
-  end
-
-  defp memory(c, need, flags, next \\ nil) do
-    flags = Enum.sum_by(flags, &Const.get/1)
-    kind = Enum.find(0..31, fn i -> Bitwise.band(need.memoryTypeBits, Bitwise.bsl(1, i)) != 0 and Bitwise.band(Enum.at(c.types, i).propertyFlags, flags) == flags end)
-    {:VK_SUCCESS, [memory]} = Vk.vkAllocateMemory(c.device, %{allocationSize: need.size, memoryTypeIndex: kind, pNext: next}, nil, :out)
-    memory
-  end
-
-  # A buffer for each use here, that Elixir and the shaders reach by address. It starts with `data`, or with `data` zero bytes.
-  defp buffer(c, data) when is_integer(data), do: buffer(c, <<0::size(data * 8)>>)
-  defp buffer(c, data) do
-    {:VK_SUCCESS, [buffer]} = Vk.vkCreateBuffer(c.device, %{size: byte_size(data), usage: [:VK_BUFFER_USAGE_TRANSFER_DST_BIT, :VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-      :VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, :VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR,
-      :VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR, :VK_BUFFER_USAGE_SHADER_BINDING_TABLE_BIT_KHR]}, nil, :out)
-    {nil, [need]} = Vk.vkGetBufferMemoryRequirements(c.device, buffer, :out)
-    memory = memory(c, need, [:VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, :VK_MEMORY_PROPERTY_HOST_COHERENT_BIT],
-      [{:VkMemoryAllocateFlagsInfo, %{flags: :VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT}}])
-    {:VK_SUCCESS, []} = Vk.vkBindBufferMemory(c.device, buffer, memory, 0)
-    {:VK_SUCCESS, [at]} = Vk.vkMapMemory(c.device, memory, 0, :VK_WHOLE_SIZE, 0, :out)
-    :ok = Door.poke(at, data)
-    {address, []} = Vk.vkGetBufferDeviceAddress(c.device, %{buffer: buffer})
-    # 256 is the largest step that a use here needs. A wrong address can reset the card.
-    assert address != 0 and rem(address, 256) == 0
-    %{buffer: buffer, at: at, address: address}
-  end
-
   defp stage(kind, file), do: %{stage: kind, pName: "main", pNext: [{:VkShaderModuleCreateInfo, %{pCode: File.read!("test/shaders/#{file}.spv")}}]}
   defp layout(c) do
     {:VK_SUCCESS, [layout]} = Vk.vkCreatePipelineLayout(c.device, %{pPushConstantRanges: [%{stageFlags: :VK_SHADER_STAGE_ALL, size: 16}]}, nil, :out)
@@ -325,15 +250,5 @@ defmodule Vole.Vk.AllTest do
     layout = layout(c)
     {:VK_SUCCESS, [[pipeline]]} = Vk.vkCreateComputePipelines(c.device, 0, 1, [%{stage: stage(:VK_SHADER_STAGE_COMPUTE_BIT, "sum.comp"), layout: layout}], nil, {:out, 1})
     {pipeline, layout}
-  end
-
-  # Room for an acceleration structure with one shape: its address, and the order to build it.
-  defp structure(c, type, geometry) do
-    order = %{type: type, pGeometries: [geometry]}
-    {nil, [size]} = Vk.vkGetAccelerationStructureBuildSizesKHR(c.device, :VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, order, [1], :out)
-    {:VK_SUCCESS, [structure]} = Vk.vkCreateAccelerationStructureKHR(c.device, %{buffer: buffer(c, size.accelerationStructureSize).buffer, size: size.accelerationStructureSize, type: type}, nil, :out)
-    {address, []} = Vk.vkGetAccelerationStructureDeviceAddressKHR(c.device, %{accelerationStructure: structure})
-    assert address != 0
-    {address, Map.merge(order, %{dstAccelerationStructure: structure, scratchData: %{deviceAddress: buffer(c, size.buildScratchSize).address}})}
   end
 end

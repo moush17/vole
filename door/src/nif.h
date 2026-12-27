@@ -31,6 +31,12 @@ inline int64_t integer(Env env, Term t) {
     if (!enif_get_int64(env, t, &v)) throw Bad{};
     return v;
 }
+/// An address or a size: more than 0.
+inline uint64_t positive(Env env, Term t) {
+    const int64_t v = integer(env, t);
+    if (v <= 0) throw Bad{};
+    return static_cast<uint64_t>(v);
+}
 /// The bytes of a binary. They live as long as the call that got the term.
 inline Bytes bytes(Env env, Term t) {
     ErlNifBinary b;
@@ -42,6 +48,8 @@ inline ErlNifPid pid(Env env, Term t) {
     if (!enif_get_local_pid(env, t, &p)) throw Bad{};
     return p;
 }
+/// As `enif_make_pid`, which gives a warning in C++.
+inline Term pid_term(const ErlNifPid& p) { return p.pid; }
 inline Term integer_term(Env env, int64_t v) { return enif_make_int64(env, v); }
 inline Term number(Env env, uint64_t v) { return enif_make_uint64(env, v); }
 /// Only for names that stand in this source: an atom is never freed.

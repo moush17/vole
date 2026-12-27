@@ -9,8 +9,8 @@ struct Played {
     std::vector<uint64_t> memory;
 };
 /// Makes the calls in order. See `Vk.Door.play/3` for the form of the three inputs. A place or an argument outside of `bytes`
-/// is an error before the first call. What a call does with a wrong value is up to Vulkan, as in C.
-Played play_calls(Bytes calls, Bytes bytes, Bytes places);
+/// is an error before the first call, and so is a device that is gone (cards.h). What a call does with a wrong value is up to Vulkan, as in C.
+Played play_calls(Env env, Bytes calls, Bytes bytes, Bytes places);
 
 /// Only for tests: functions that keep their arguments, one for each pattern. 0 for an unknown pattern.
 uint64_t echo_address(int64_t pattern);

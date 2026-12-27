@@ -1,7 +1,8 @@
 # Made by gen/gen.exs from Vulkan's registry. Do not edit.
 # The registry is Copyright 2015-2026 The Khronos Group Inc., SPDX-License-Identifier: Apache-2.0 OR MIT
 defmodule Vole.Vk.Commands do
-  @moduledoc "Each call: its argument pattern, result type, parameters, level and the versions and extensions that have it."
+  @moduledoc false
+  # Each call: its argument pattern, result type, parameters, level and the versions and extensions that have it.
   @calls %{
     :vkAcquireDrmDisplayEXT => %{level: :instance, pattern: "iii", params: [{:physicalDevice, :u64, nil}, {:drmFd, :i32, nil}, {:display, :u64, nil}], ret: {:enum, :VkResult}, from: [:VK_EXT_acquire_drm_display]},
     :vkAcquireFullScreenExclusiveModeEXT => %{level: :device, pattern: "ii", params: [{:device, :u64, nil}, {:swapchain, :u64, nil}], ret: {:enum, :VkResult}, from: [:VK_EXT_full_screen_exclusive]},

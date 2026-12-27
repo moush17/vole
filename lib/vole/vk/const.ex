@@ -1,7 +1,8 @@
 # Made by gen/gen.exs from Vulkan's registry. Do not edit.
 # The registry is Copyright 2015-2026 The Khronos Group Inc., SPDX-License-Identifier: Apache-2.0 OR MIT
 defmodule Vole.Vk.Const do
-  @moduledoc "Each constant of Vulkan by name, and the names of each enum by value."
+  @moduledoc false
+  # Each constant of Vulkan by name, and the names of each enum by value.
   @values %{
     :STD_VIDEO_AV1_CHROMA_SAMPLE_POSITION_COLOCATED => 2,
     :STD_VIDEO_AV1_CHROMA_SAMPLE_POSITION_INVALID => 2147483647,

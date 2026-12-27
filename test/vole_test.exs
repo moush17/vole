@@ -1,5 +1,6 @@
 # With `mix test` only the parts without a window run. `VOLE_SCREEN` (x, y, width and height with commas) is the place of a screen for the windows,
-# and `VOLE_LAYER=1` turns the validation layer on. It must say nothing, and `Vole` logs what it says as "Vulkan's test layer".
+# and on Linux it only says that a compositor is there. `VOLE_RESIZE` is then a program that gives the window another size, for test 9.
+# `VOLE_LAYER=1` turns the validation layer on. It must say nothing, and `Vole` logs what it says as "Vulkan's test layer".
 Code.require_file("support/setup.ex", __DIR__)
 Code.require_file("support/look.ex", __DIR__)
 Code.require_file("support/shaders.ex", __DIR__)
@@ -12,10 +13,11 @@ defmodule VoleTest do
   alias Vole.Vk.Door
   # Without a place, all of these tests are skipped.
   @no_window !System.get_env("VOLE_SCREEN") || Vole.TestSetup.skip()
+  @windows match?({:win32, _}, :os.type())
 
   setup do
     # A test that fails leaves its supervisor to the next one.
-    if pid = Process.whereis(Demo), do: Supervisor.stop(pid)
+    Vole.TestSetup.no_demo()
     :ok
   end
 
@@ -63,13 +65,13 @@ defmodule VoleTest do
       Task.await_many(tasks, 20_000)
     end
     assert [{:ok, vole}, {:ok, vole}] = ask.()
-    assert [{Vole, ^vole, :worker, _}] = Supervisor.which_children(Demo)
+    assert [{Vole, ^vole, :worker, _}, {Vole.Helpers, _, :supervisor, _}] = Supervisor.which_children(Demo)
     # Closed, and opened again.
     :ok = Vole.close()
     assert [{:ok, new}, {:ok, new}] = ask.()
     assert new != vole
     # Nothing moves, so no frame writes its time.
-    :ok = Vole.show([{:sheet, 0, 0, 100, 100, "ffffff", []}])
+    :ok = Vole.show([{:rect, 0, 0, 100, 100, fill: "ffffff"}])
     assert frames_in(300) == 0
     :ok = Vole.show([{:wave, 0, 50, 100, "000000", []}])
     assert frames_in(300) > 0
@@ -77,7 +79,7 @@ defmodule VoleTest do
   end
   defp frames_in(ms) do
     Process.sleep(200)
-    c = :sys.get_state(Vole).chain
+    c = :sys.get_state(Vole).windows.main.chain
     times = fn -> Door.peek(c.time.host, c.time.size) end
     first = times.()
     Process.sleep(ms)
@@ -93,21 +95,23 @@ defmodule VoleTest do
     assert t > 500 and w > 500
 
     # 3: the sender ends with the error, and all others go on.
-    pids = for name <- [:sheet, :text, :wave], do: Process.whereis(name)
-    {bad, ref} = spawn_monitor(fn -> Vole.show([{:sheet, 0, 0, 900, 420, "red", []}], layer: 9) end)
-    assert_receive {:DOWN, ^ref, _, ^bad, {%ArgumentError{message: "not a color: \"red\""}, _}}
+    pids = for name <- [:paper, :text, :wave], do: Process.whereis(name)
+    {bad, ref} = spawn_monitor(fn -> Vole.show([{:rect, 0, 0, 900, 420, fill: "red"}], layer: 9) end)
+    assert_receive {:DOWN, ^ref, _, ^bad, {%ArgumentError{message: "not a color: \"red\"" <> _}, _}}
     assert_raise ArgumentError, fn -> Vole.show([{:text, 0, 0, 18, "000000", "a", [size: 1]}]) end
-    assert pids == for(name <- [:sheet, :text, :wave], do: Process.whereis(name))
+    assert pids == for(name <- [:paper, :text, :wave], do: Process.whereis(name))
     assert GenServer.whereis(Vole) == vole
     assert still(Vole.read()) == still(before)
 
     # 4: everything on the card is new, and the window and the pictures are the same.
-    hwnd = :sys.get_state(Vole).screen.hwnd
-    Door.test_lost()
+    hwnd = :sys.get_state(Vole).windows.main.hwnd
+    Vole.TestSetup.lose()
     wait(fn -> :ets.lookup(Vole, :losses) != [] end)
-    again = Vole.read()
-    assert still(again) == still(before) and ink(again).wave > 500
-    assert GenServer.whereis(Vole) == vole and :sys.get_state(Vole).screen.hwnd == hwnd
+    # The paper is an image of the demo. It comes from its source a moment after the rest.
+    same = still(before)
+    again = wait(fn -> with(a <- Vole.read(), do: still(a) == same && a) end)
+    assert ink(again).wave > 500
+    assert GenServer.whereis(Vole) == vole and :sys.get_state(Vole).windows.main.hwnd == hwnd
 
     # 2: the text process is gone for good.
     :ok = Supervisor.terminate_child(Demo, :text)
@@ -119,7 +123,7 @@ defmodule VoleTest do
     # The graphics process itself: its supervisor starts it again with the two pictures.
     Process.exit(vole, :kill)
     wait(fn -> GenServer.whereis(Vole) not in [nil, vole] end)
-    assert still(Vole.read()) == still(gone)
+    assert wait(fn -> still(Vole.read()) == still(gone) end)
     Supervisor.stop(Demo)
   end
 
@@ -129,30 +133,30 @@ defmodule VoleTest do
     {:ok, vole} = Vole.open(Demo.options())
     before = full()
     assert_raise FunctionClauseError, fn -> apply(Vole, :subscribe, [nil]) end
-    # A window that does not exist stands for the driver that is away: Vole tries again and does not end.
-    :sys.replace_state(Vole, fn st -> put_in(st.screen.hwnd, 1) end)
-    Door.test_lost()
+    # A card that lacks something stands for the driver that is away: Vole tries again and does not end.
+    :sys.replace_state(Vole, fn st -> put_in(st.opts[:without], ["VK_KHR_swapchain"]) end)
+    Vole.TestSetup.lose()
     wait(fn -> :ets.lookup(Vole, :losses) != [] end)
     Process.sleep(2500)
     assert GenServer.whereis(Vole) == vole
     Process.exit(vole, :kill)
     wait(fn -> GenServer.whereis(Vole) not in [nil, vole] end)
-    assert still(full()) == still(before)
+    assert wait(fn -> still(full()) == still(before) end)
 
     # Losses 2 and 3 come back. The 4th ends Vole, and the other processes live on.
     vole = GenServer.whereis(Vole)
     for n <- 2..3 do
-      Door.test_lost()
+      Vole.TestSetup.lose()
       wait(fn -> [losses: times] = :ets.lookup(Vole, :losses); length(times) == n end)
-      assert still(full()) == still(before)
+      assert wait(fn -> still(full()) == still(before) end)
     end
     assert GenServer.whereis(Vole) == vole
     demo = Process.whereis(Demo)
     # An order that goes out before Vole reads "stopped" gets the same answer.
     :sys.suspend(Vole)
-    Door.test_lost()
+    Vole.TestSetup.lose()
     Process.sleep(200)
-    %{screen: s, chain: c, orders: orders, id: id} = :sys.get_state(Vole)
+    %{screen: s, windows: %{main: %{chain: c, orders: orders, id: id}}} = :sys.get_state(Vole)
     :ok = Vole.Screen.show(s, c, elem(orders[id], 0), id: 999)
     assert_receive {:frame, :stopped, 999, -4}, 1000
     :sys.resume(Vole)
@@ -163,7 +167,7 @@ defmodule VoleTest do
     Supervisor.stop(Demo)
   end
 
-  # The scenes. A thick line lies on top, so the picture shows both at these two places. A sheet has paper in its color.
+  # The scenes. A thick line lies on top, so the picture shows both at these two places.
   @line {:line, {0, 50}, {100, 50}, 40, "ffffff"}
   defp colors(picture \\ Vole.read()) do
     {w, _, pixels} = picture
@@ -188,9 +192,10 @@ defmodule VoleTest do
     vole
   end
   # The outer size of the window. It does not move, and it does not take the focus.
-  defp resize(w, h) do
+  defp resize(w, h), do: if(@windows, do: resize_windows(w, h), else: assert({_, 0} = System.cmd(System.fetch_env!("VOLE_RESIZE"), ["#{w}", "#{h}"])))
+  defp resize_windows(w, h) do
     code = "$t = Add-Type -PassThru -Name W -Namespace T -MemberDefinition '[DllImport(\"user32.dll\")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int t, uint f);'; " <>
-      "$t::SetWindowPos([IntPtr]#{:sys.get_state(Vole).screen.hwnd}, [IntPtr]::Zero, 0, 0, #{w}, #{h}, 0x16)"
+      "$t::SetWindowPos([IntPtr]#{:sys.get_state(Vole).windows.main.hwnd}, [IntPtr]::Zero, 0, 0, #{w}, #{h}, 0x16)"
     file = Vole.TestSetup.out("resize.ps1")
     File.write!(file, code)
     assert {"True" <> _, 0} = System.cmd("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", file])
@@ -198,7 +203,7 @@ defmodule VoleTest do
   # A message to the window from another program of the same user.
   defp foreign(message, w, l) do
     code = "$t = Add-Type -PassThru -Name W -Namespace T -MemberDefinition '[DllImport(\"user32.dll\")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);'; " <>
-      "$t::PostMessageW([IntPtr]#{:sys.get_state(Vole).screen.hwnd}, #{message}, [IntPtr]#{w}, [IntPtr]#{l})"
+      "$t::PostMessageW([IntPtr]#{:sys.get_state(Vole).windows.main.hwnd}, #{message}, [IntPtr]#{w}, [IntPtr]#{l})"
     file = Vole.TestSetup.out("foreign.ps1")
     File.write!(file, code)
     assert {"True" <> _, 0} = System.cmd("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", file])
@@ -206,7 +211,7 @@ defmodule VoleTest do
   defp flush, do: (receive do _ -> flush() after 0 -> :ok end)
   # Waits until a call of `Vole.scene` is in the mailbox of the suspended Vole.
   defp queued do
-    wait(fn -> Process.whereis(Vole) |> Process.info(:messages) |> elem(1) |> Enum.any?(&match?({:"$gen_call", _, {_, _, {:scene, _, _}}}, &1)) end)
+    wait(fn -> Process.whereis(Vole) |> Process.info(:messages) |> elem(1) |> Enum.any?(&match?({:"$gen_call", _, {_, _, {:scene, _, _, _}}}, &1)) end)
   end
 
   @tag skip: @no_window
@@ -214,7 +219,7 @@ defmodule VoleTest do
     open()
     {keep, input} = Door.hold(300)
     Door.poke(input, <<0::64, 200::little-64, 30::little-64, 1::little-64, 0::64, 1::little-64, 0::64, 77::little-32>>)
-    {id, {pipe, layout}} = Vole.card(&{&1.id, Vole.Screen.pipeline(&1, Shaders.full(), Shaders.counts(), 8)})
+    {id, {pipe, layout}} = Vole.card(&{&1.id, Vole.Screen.pipeline(&1, Shaders.full().code, Shaders.counts().code, 8)})
     scene = fn %{list: l, size: {w, h}} = frame ->
       area = %{extent: %{width: w, height: h}}
       [{:vkCmdBeginRendering, [l, %{renderArea: area, layerCount: 1, pColorAttachments: [%{imageView: frame.view, imageLayout: :VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -226,29 +231,29 @@ defmodule VoleTest do
     end
     # 56 bytes have no part of the program, so blue is 0.
     assert :ok = Vole.scene(scene, on: id, input: {keep, input, 56})
-    assert :sys.get_state(Vole).chain.room == 128
+    assert :sys.get_state(Vole).windows.main.chain.room == 128
     assert colors() == [{255, 255, 255}, {200, 30, 0}]
     # The frames go on, and the frame thread brings new counts into them.
     assert frames_in(300) > 0
     Door.poke(input + 8, <<90::little-64>>)
     Process.sleep(200)
-    c = :sys.get_state(Vole).chain
+    c = :sys.get_state(Vole).windows.main.chain
     assert 90 in for i <- 0..(length(c.images) - 1), do: :binary.decode_unsigned(Door.peek(c.time.host + i * c.room + 16, 8), :little)
     assert :ok = Vole.scene(scene, on: id, input: {keep, input, 300})
-    assert :sys.get_state(Vole).chain.room == 320
+    assert :sys.get_state(Vole).windows.main.chain.room == 320
     assert colors() == [{255, 255, 255}, {90, 30, 77}]
     # The same size again: the same images, and the old lists are free after the call.
     :ok = Vole.scene(scene, on: id, input: {keep, input, 300})
-    %{chain: c, orders: orders} = :sys.get_state(Vole)
+    %{chain: c, orders: orders} = :sys.get_state(Vole).windows.main
     :ok = Vole.scene(scene, on: id, input: {keep, input, 300})
-    assert %{chain: ^c, orders: new} = :sys.get_state(Vole)
+    assert %{chain: ^c, orders: new} = :sys.get_state(Vole).windows.main
     assert map_size(Map.take(new, Map.keys(orders))) == 0
     # Wrong blocks: too small, larger than the memory, no address, and no term of the door. The old scene stays.
     for wrong <- [{keep, input, 55}, {keep, input, 301}, {keep, 0, 300}, {keep, -8, 300}, {keep, nil, 300}, {nil, input, 300}, {input, input, 300}, {input, 300}] do
       assert_raise ArgumentError, fn -> Vole.scene(scene, on: id, input: wrong) end
     end
     assert colors() == [{255, 255, 255}, {90, 30, 77}]
-    assert_raise ArgumentError, ~r/too large/, fn -> Vole.Screen.read(:sys.get_state(Vole).screen, :sys.get_state(Vole).chain, [], 0, {input, 313}) end
+    assert_raise ArgumentError, ~r/too large/, fn -> Vole.Screen.read(:sys.get_state(Vole).screen, :sys.get_state(Vole).windows.main.chain, [], 0, {input, 313}) end
 
     :ok = Vole.scene(nil)
     Vole.card(fn s -> Vk.vkDestroyPipeline(s.device, pipe, nil); Vk.vkDestroyPipelineLayout(s.device, layout, nil) end, on: id)
@@ -257,7 +262,7 @@ defmodule VoleTest do
     Supervisor.stop(Demo)
   end
 
-  @tag skip: @no_window
+  @tag skip: @no_window || (not @windows and !System.get_env("VOLE_RESIZE") && "there is no VOLE_RESIZE")
   test "9: errors of a scene, its owner, and a new size" do
     vole = open()
     # The first run: an error of the function, a call that does not exist, and an error with the words of a lost card.
@@ -269,7 +274,7 @@ defmodule VoleTest do
     assert_raise ArgumentError, fn -> Vole.scene(:no) end
     assert colors() == [{255, 255, 255}, {0, 0, 0}]
     # Vole.card: a result and an error. The mouse: a wrong term, and an end without a lock.
-    assert Vole.card(& &1.hwnd) == :sys.get_state(Vole).screen.hwnd
+    assert Vole.card(& &1.id) == :sys.get_state(Vole).screen.id
     assert_raise RuntimeError, "DEVICE_LOST", fn -> Vole.card(fn _ -> raise "DEVICE_LOST" end) end
     assert_raise ArgumentError, fn -> Vole.mouse(make_ref()) end
     assert_raise FunctionClauseError, fn -> apply(Vole, :mouse, [0]) end
@@ -283,40 +288,41 @@ defmodule VoleTest do
     assert_raise RuntimeError, "first", fn -> Vole.scene(fn _ -> raise "first" end) end
     assert colors() == [{255, 255, 255}, {10, 20, 30}]
     :atomics.put(bad, 1, 1)
-    :ok = Vole.show([@line])
+    :ok = Vole.show([@line], layer: 1)
     assert_receive {:vole, {:scene, :failed, ^later}}, 2000
     assert colors() == [{255, 255, 255}, {0, 0, 0}]
 
     # An owner, a second process that is refused, and the end of the owner.
     owner = spawn(fn -> :ok = Vole.scene(clear({1, 2, 3})); Process.sleep(:infinity) end)
-    wait(fn -> :sys.get_state(Vole).scene end)
+    wait(fn -> :sys.get_state(Vole).windows.main.scene end)
     assert_raise ArgumentError, ~r/another process/, fn -> Vole.scene(clear({4, 5, 6})) end
     assert_raise ArgumentError, ~r/another process/, fn -> Vole.scene(nil) end
     assert colors() == [{255, 255, 255}, {1, 2, 3}]
     Process.exit(owner, :kill)
-    wait(fn -> :sys.get_state(Vole).scene == nil end)
+    wait(fn -> :sys.get_state(Vole).windows.main.scene == nil end)
     assert colors() == [{255, 255, 255}, {0, 0, 0}]
 
     # Each size of the window runs it again.
     me = self()
     :ok = Vole.scene(clear({7, 8, 9}, &send(me, {:run, &1.index, &1.size})))
     flush()
-    old = :sys.get_state(Vole).chain.size
+    old = :sys.get_state(Vole).windows.main.chain.size
     # In the pixels of a program that does not know the scale of the screen, so only the change is known here.
     resize(700, 500)
-    assert_receive {:vole, {:size, w, h}}, 2000
-    assert {w, h} != old
+    assert_receive {:vole, {:size, w, h}} when {w, h} != old, 5000
     assert_receive {:run, 0, {^w, ^h}}, 2000
     assert {^w, ^h, _} = picture = Vole.read()
     assert colors(picture) == [{255, 255, 255}, {7, 8, 9}]
-    # A window with no inside has no images, as a minimized one. A new scene starts when it is back.
-    resize(700, 1)
-    assert Vole.read() == nil
-    :ok = Vole.scene(clear({9, 8, 7}, &send(me, {:late, &1.index})))
-    refute_received {:late, _}
-    resize(700, 500)
-    assert_receive {:late, 0}, 2000
-    assert colors() == [{255, 255, 255}, {9, 8, 7}]
+    # A window with no inside has no images, as a minimized one. A new scene starts when it is back. A window of Wayland always has a size.
+    if @windows do
+      resize(700, 1)
+      assert Vole.read() == nil
+      :ok = Vole.scene(clear({9, 8, 7}, &send(me, {:late, &1.index})))
+      refute_received {:late, _}
+      resize(700, 500)
+      assert_receive {:late, 0}, 2000
+      assert colors() == [{255, 255, 255}, {9, 8, 7}]
+    end
     assert GenServer.whereis(Vole) == vole
     Supervisor.stop(Demo)
   end
@@ -329,11 +335,11 @@ defmodule VoleTest do
     id = Vole.card(& &1.id)
     assert Vole.card(& &1.id, on: id) == id
     :ok = Vole.scene(clear({1, 2, 3}, run), on: id)
-    Door.test_lost()
+    Vole.TestSetup.lose()
     assert_receive {:vole, :new_card}, 10_000
     flush()
     # A new picture draws again, and the old scene does not run in it.
-    :ok = Vole.show([@line])
+    :ok = Vole.show([@line], layer: 1)
     assert Vole.card(run, on: id) == {:error, :new_card}
     assert Vole.scene(clear({4, 5, 6}, run), on: id) == {:error, :new_card}
     assert colors() == [{255, 255, 255}, {0, 0, 0}]
@@ -345,9 +351,9 @@ defmodule VoleTest do
 
     # The card is lost while a call waits for the end of the old scene.
     :sys.suspend(Vole)
-    spawn_link(fn -> queued(); Door.test_lost(); Process.sleep(200); :sys.resume(Vole) end)
+    spawn_link(fn -> queued(); Vole.TestSetup.lose(); Process.sleep(200); :sys.resume(Vole) end)
     assert Vole.scene(clear({5, 6, 7}), on: new) == {:error, :new_card}
-    assert :sys.get_state(Vole).scene == nil
+    assert :sys.get_state(Vole).windows.main.scene == nil
 
     # The card is lost while a scene that failed ends. This card has no number, so the next chain finds a name with _LOST in it.
     bad = :atomics.new(1, [])
@@ -356,7 +362,7 @@ defmodule VoleTest do
     flush()
     :sys.replace_state(Vole, fn st -> put_in(st.screen.card, :A_LOST) end)
     :atomics.put(bad, 1, 1)
-    :ok = Vole.show([@line])
+    :ok = Vole.show([@line], layer: 2)
     seen = fn -> for {:vole, e} <- elem(Process.info(me, :messages), 1), e == :new_card or match?({:scene, _, _}, e), do: e end
     wait(fn -> :new_card in seen.() and length(seen.()) > 1 end)
     assert seen.() == [{:scene, :failed, later}, :new_card]
@@ -379,7 +385,7 @@ defmodule VoleTest do
     open()
     assert_raise ArgumentError, "Vole.open had no log:", fn -> Vole.log() end
     Vole.close()
-    assert_raise RuntimeError, ~r/not a number of frames/, fn -> Vole.open([log: 5] ++ Demo.options()) end
+    assert_raise ArgumentError, ~r/log: is a number of frames/, fn -> Vole.open([log: 5] ++ Demo.options()) end
     wrong = [core: %{shaderInt64: true}, VkPhysicalDeviceVulkan12Features: %{hostQueryReset: true, noSuchFeature: true}]
     assert_raise RuntimeError, ~r/ has no noSuchFeature/, fn -> Vole.open([features: wrong] ++ Demo.options()) end
     # Features that a game asks for.
@@ -394,14 +400,16 @@ defmodule VoleTest do
       Vk.vkDestroyQueryPool(s.device, pool, nil)
       s.id
     end
-    # More frames than the log has room for.
+    # More frames than the log has room for, on a screen of any speed.
     log = fn ->
-      Process.sleep(1500)
+      first = wait(fn -> List.first(Vole.log()) end).id
+      wait(fn -> List.last(Vole.log()).id > first + 210 end)
       frames = Vole.log()
       now = Vole.now()
       ids = Enum.map(frames, & &1.id)
       assert length(ids) in 150..192 and ids == Enum.to_list(hd(ids)..List.last(ids))
-      for f <- frames, do: assert(f.awake <= f.free and f.free <= f.submitted and f.submitted <= f.presented and f.presented <= now and now - f.awake < 1_500_000)
+      for f <- frames, do: assert(f.awake <= f.free and f.free <= f.submitted and f.submitted <= f.presented and f.presented <= now and now - f.awake < 10_000_000)
+      assert List.last(frames).work in 1..1_000_000
       cards = for %{card: us} when us != nil <- frames, do: us
       assert length(cards) > 140 and Enum.all?(cards, &(&1 > 0 and &1 < 10_000))
       IO.puts("the log: #{length(ids)} frames, #{length(cards)} with a time of the card, the last one #{inspect(List.last(frames))}")
@@ -410,7 +418,7 @@ defmodule VoleTest do
     old = Vole.card(reset)
     log.()
     flush()
-    Door.test_lost()
+    Vole.TestSetup.lose()
     assert_receive {:vole, :new_card}, 10_000
     assert Vole.card(reset) != old
     log.()
@@ -435,7 +443,7 @@ defmodule VoleTest do
     blocks = for _ <- 1..200, do: Door.hold(64)
     :sys.resume(Vole)
     assert_receive {:counts, <<5::little-64, 6::little-64>>}, 2000
-    wait(fn -> :sys.get_state(Vole).scene == nil end)
+    wait(fn -> :sys.get_state(Vole).windows.main.scene == nil end)
     assert colors() == [{255, 255, 255}, {0, 0, 0}]
     assert length(blocks) == 200
 
@@ -444,11 +452,11 @@ defmodule VoleTest do
     refute_received :ran
 
     # No window has the number 2, and no lock starts here. The owner stays.
-    hwnd = :sys.get_state(Vole).screen.hwnd
-    :sys.replace_state(Vole, fn st -> %{put_in(st.screen.hwnd, 2) | mouse: me} end)
+    hwnd = :sys.get_state(Vole).windows.main.hwnd
+    :sys.replace_state(Vole, &update_in(&1.windows.main, fn w -> %{w | hwnd: 2, mouse: me} end))
     assert Vole.mouse(nil) == :gone
-    assert :sys.get_state(Vole).mouse == me
-    :sys.replace_state(Vole, fn st -> %{put_in(st.screen.hwnd, hwnd) | mouse: nil} end)
+    assert :sys.get_state(Vole).windows.main.mouse == me
+    :sys.replace_state(Vole, &update_in(&1.windows.main, fn w -> %{w | hwnd: hwnd, mouse: nil} end))
 
     # The end of a list fails: a function of the door that answers no success stands for the one of Vulkan. The old scene runs again and puts it back.
     calls = :persistent_term.get(Vk)
@@ -487,8 +495,9 @@ defmodule VoleTest do
     # The frames went on, with no long gap.
     frames = for f <- Vole.log(), f.id >= start.id, do: f
     gaps = for [a, b] <- Enum.chunk_every(frames, 2, 1, :discard), do: b.presented - a.presented
-    IO.puts("13: #{length(good)} uploads and #{length(frames)} frames in #{Float.round((List.last(frames).presented - start.presented) / 1000, 1)} ms, the middle time between two frames #{Enum.at(Enum.sort(gaps), div(length(gaps), 2))} us, the longest #{Enum.max(gaps)} us")
-    assert length(frames) > 100 and Enum.max(gaps) < 500_000
+    time = List.last(frames).presented - start.presented
+    IO.puts("13: #{length(good)} uploads and #{length(frames)} frames in #{Float.round(time / 1000, 1)} ms, the middle time between two frames #{Enum.at(Enum.sort(gaps), div(length(gaps), 2))} us, the longest #{Enum.max(gaps)} us")
+    assert length(frames) > div(time, 40_000) and Enum.max(gaps) < 500_000
     assert GenServer.whereis(Vole) == vole
     Supervisor.stop(Demo)
   end
@@ -529,11 +538,12 @@ defmodule VoleTest do
     e = assert_raise RuntimeError, fn -> with_no.(["VK_KHR_swapchain"]) end
     IO.puts("14: #{e.message}")
     assert e.message =~ "no card of this PC has all that this program needs:" and e.message =~ "#{name} has no VK_KHR_swapchain"
-    assert_raise RuntimeError, ~r/without: does not know \["VK_KHR_swapchian"\]/, fn -> with_no.(["VK_KHR_swapchian"]) end
+    assert_raise ArgumentError, ~r/without: does not know \["VK_KHR_swapchian"\]/, fn -> with_no.(["VK_KHR_swapchian"]) end
     Supervisor.stop(Demo)
   end
 
-  @tag skip: @no_window
+  # With Wayland, no other program can send a message to the window.
+  @tag skip: @no_window || (not @windows && "only Windows has messages from other programs")
   test "15: the message of the mouse lock from another program, with a made-up number, does nothing" do
     vole = open()
     flush()
@@ -557,21 +567,21 @@ defmodule VoleTest do
     # A picture that never changes. Its wave keeps frames on the card all the time.
     other = spawn_link(fn ->
       show = fn show ->
-        receive do {:show, from} -> send(from, Vole.show([{:sheet, 0, 0, 3000, 2000, "ffffff", [shadow: false, paper: false]}, {:text, 20, 60, 40, "000000", "Stays", []}, {:wave, 0, 100, 600, "0a5a61", []}])) end
+        receive do {:show, from} -> send(from, Vole.show([{:rect, 0, 0, 3000, 2000, fill: "ffffff"}, {:text, 20, 60, 40, "000000", "Stays", []}, {:wave, 0, 100, 600, "0a5a61", []}])) end
         show.(show)
       end
       show.(show)
     end)
     stay = fn -> send(other, {:show, self()}); assert_receive :ok, 5000 end
-    # On layer 1, because the line of `open` came before the sheet of the other process.
-    text = fn n -> [{:text, 20, 300, 150 + n / 8, "000000", "Vole4321", []}] end
+    # On layer 1, because the line of `open` came before the ground of the other process.
+    text = fn n -> [{:text, 20, 300, 39 + n / 1000, "000000", to_string(Enum.to_list(?!..?~)), []}] end
     # The rows above the wave, and the ones below it.
     rows = fn {w, h, pixels} -> for {from, to} <- [{0, 80}, {120, h}], do: binary_part(pixels, from * w * 4, (to - from) * w * 4) end
     dark = fn part -> length(for(<<r, _::24 <- part>>, r < 90, do: 1)) end
     stay.()
     :ok = Vole.show(text.(0), layer: 1)
     [above, _] = rows.(Vole.read())
-    image = fn -> :sys.get_state(Vole).paint.letters.image end
+    image = fn -> :sys.get_state(Vole).paint.letters end
     # Until the third new image.
     fill = fn fill, n, left ->
       before = image.()
@@ -579,8 +589,9 @@ defmodule VoleTest do
       cond do
         image.() == before -> fill.(fill, n + 1, left)
         true ->
-          assert %{paint: %{old: []}, letters: letters} = :sys.get_state(Vole)
-          assert length(letters) < 30
+          assert length(:sys.get_state(Vole).letters) < 300
+          # The old image goes with the last frame that reads it. The new one and the paper stay.
+          wait(fn -> map_size(:sys.get_state(Vole).card.inner) == 2 end)
           assert [^above, _] = rows.(Vole.read())
           if left > 1, do: fill.(fill, n + 1, left - 1), else: n
       end
@@ -592,7 +603,7 @@ defmodule VoleTest do
     assert stays > 200 and vole_4321 > 2000
 
     # Too many letters for an empty image too: it raises here, and both pictures stay.
-    assert_raise ArgumentError, "the image of the letters is full", fn -> Vole.show([{:text, 0, 300, 1000, "000000", "ABCDEFGHIJKLMNOP", []}], layer: 1) end
+    assert_raise ArgumentError, "the image of the letters is full", fn -> Vole.show(for(n <- 0..99, do: {:text, 0, 300, 30 + n / 10, "000000", to_string(Enum.to_list(?!..?~)), []}), layer: 1) end
     assert rows.(Vole.read()) == last
     assert GenServer.whereis(Vole) == vole
 

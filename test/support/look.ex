@@ -3,7 +3,8 @@ Code.require_file("../../demo/demo.ex", __DIR__)
 
 defmodule VoleTest.Look do
   @moduledoc "Looks at the window of the demo."
-  @text {72, 72, 400, 106}
+  # One pixel more on the left, because a letter can begin a little before its place, as the T of DejaVu Sans does.
+  @text {71, 72, 401, 106}
   # Windows changes the size of a window that opens on a screen with another scale, so the width comes from the picture.
   defp wave(w), do: {60, 215, w - 120, 30}
 
@@ -18,13 +19,13 @@ defmodule VoleTest.Look do
 
   @doc "The picture of the window with all three parts, after the motion."
   def full do
-    wait(fn -> Enum.all?([:sheet, :text, :wave], &match?(%{pics: %{^&1 => _}}, names())) and not names().pics.text.moves end)
+    wait(fn -> Enum.all?([:paper, :text, :wave], &match?(%{pics: %{^&1 => _}}, names())) and not names().pics.text.moves end)
     Vole.read()
   end
-  # The state of the graphics process, with the names of the demo in place of its processes.
+  # The state of the window in the graphics process, with the names of the demo in place of its processes.
   defp names do
-    st = :sys.get_state(Vole)
-    %{st | pics: for({pid, p} <- st.pics, {_, name} <- [Process.info(pid, :registered_name) || {nil, nil}], into: %{}, do: {name, p})}
+    w = :sys.get_state(Vole).windows.main
+    %{w | pics: for({pid, p} <- w.pics, {_, name} <- [Process.info(pid, :registered_name) || {nil, nil}], into: %{}, do: {name, p})}
   end
 
   @doc "How many dark pixels the text has, and how many teal ones the wave."

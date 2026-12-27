@@ -6,11 +6,13 @@ defmodule Vole.Vk.Pack do
   - number, enum or flag: a number, a name like `:VK_FORMAT_R8_UNORM`, or a list of names for flags
   - pointer: `nil`, a number (an address), a map (one struct), a list (an array), a binary (bytes or a string)
   - pointer that Vulkan fills: `:out` (one), `{:out, n}` (an array), `{:one, value}` (one, with a first value)
+  - `{:each, {bytes, ...}}`: another value for each list of `Vole.Vk.Call.play_each/3`, as the bytes of the type, or as the bytes that a pointer points to. `{:each, :list}` is the list itself
   - `pNext`: a list of `{:VkName, map}`. A pointer to anything (`void*`) also takes one `{:VkName, map}`.
   """
   alias Vole.Vk.{Const, Layout}
 
-  defstruct next: 0, chunks: [], places: [], reads: %{}
+  # `heads` is for `Vole.Vk.Call.pack/1`. `each` has the place and the values of each `{:each, _}`, and the bytes there are 0.
+  defstruct next: 0, chunks: [], places: [], reads: %{}, heads: %{}, each: []
 
   @sizes %{void: 1, char: 1, i8: 1, u8: 1, i16: 2, u16: 2, i32: 4, u32: 4, f32: 4, bool: 4, flags: 4, u64: 8, i64: 8, f64: 8, flags64: 8}
 
@@ -39,8 +41,23 @@ defmodule Vole.Vk.Pack do
   end
   defp pad(n), do: <<0::size(rem(8 - rem(n, 8), 8) * 8)>>
 
+  @doc "What `fun` makes of a number, or of the numbers with 32 bits of an `{:each, _}`."
+  def each({:each, all}, fun), do: {:each, all |> Tuple.to_list() |> Enum.map(fn <<n::little-32>> -> <<fun.(n)::little-32>> end) |> List.to_tuple()}
+  def each(n, fun), do: fun.(n)
+
   @doc "One value of a type as `{iodata, st}`. `at` is its place, for the pointers in it."
   def put(t, nil, _, st), do: {<<0::size(size(t) * 8)>>, st}
+  def put(:u64, {:each, :list}, at, st), do: {<<0::64>>, %{st | each: [{at, :list} | st.each]}}
+  def put({:ptr, _}, {:each, all}, at, st) do
+    size = byte_size(elem(all, 0))
+    {target, st} = alloc(st, size, [all], &put({:array, size, :u8}, {:each, &1}, &2, &3))
+    {<<0::64>>, %{st | places: [<<at::little-32, target::little-32>> | st.places]}}
+  end
+  def put(t, {:each, all}, at, st) do
+    size = size(t)
+    Enum.all?(Tuple.to_list(all), &(byte_size(&1) == size)) || raise ArgumentError, "each value of #{inspect(t)} has #{size} bytes"
+    {<<0::size(size * 8)>>, %{st | each: [{at, all} | st.each]}}
+  end
   def put({:struct, _}, v, _, st) when is_binary(v), do: {v, st}
   def put({:struct, s}, v, at, st), do: struct(Layout.get(s), s, v, at, st)
   def put({:array, n, t}, v, _, st) when is_binary(v) do
@@ -107,10 +124,10 @@ defmodule Vole.Vk.Pack do
 
   defp struct({size, _, kind, stype, members, counts}, name, v, at, st) do
     v = v |> lengths(counts, members) |> then(&if stype, do: Map.put_new(&1, :sType, stype), else: &1)
-    given = for {n, p, t} <- members, is_map_key(v, n), do: {p, t, v[n]}
+    given = for {n, p, t} <- members, %{^n => e} <- [v], do: {p, t, e}
     length(given) == map_size(v) || raise ArgumentError, "#{name} has no member #{inspect(Map.keys(v) -- Enum.map(members, &elem(&1, 0)))}"
     kind == :struct or length(given) < 2 || raise ArgumentError, "#{name} is a union, so give one member"
-    {data, {p, st}} = given |> units() |> Enum.map_reduce({0, st}, fn {p, t, e}, {q, st} ->
+    {data, {p, st}} = if(Enum.any?(given, &match?({_, {:bits, _, _, _}, _}, &1)), do: units(given), else: given) |> Enum.map_reduce({0, st}, fn {p, t, e}, {q, st} ->
       {b, st} = put(t, e, at + p, st)
       {[<<0::size((p - q) * 8)>>, b], {p + size(t), st}}
     end)
