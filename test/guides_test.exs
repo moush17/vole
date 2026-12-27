@@ -5,6 +5,8 @@
 # - `# test/..._test.exs` is a file of tests. Each of its tests runs here.
 # - `# name.exs` is a program. It runs in a new folder, beside a `Hello.Supervisor` as `mix new hello --sup` makes it.
 #
+# `test/game_test.exs` runs the program of `game.md`.
+#
 # The guide about the ready controls copies `demo/controls.ex` into the project, so that file is loaded first.
 #
 # Only two things are not as in the guide. `Vole.open(` also gets `window: false`, so no window opens, and the test sends the events of the person. And `Vole.open(`, `Vole.svg(` and `Vole.pdf(`
@@ -21,7 +23,7 @@ defmodule Vole.GuidesTest do
 
   setup_all do
     Code.require_file("../demo/controls.ex", __DIR__)
-    %{guides: Map.new(File.ls!(@guides), &{&1, blocks(&1)})}
+    %{guides: Map.new(File.ls!(@guides) -- ["game.md"], &{&1, blocks(&1)})}
   end
 
   setup do

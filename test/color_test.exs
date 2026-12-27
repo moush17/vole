@@ -124,11 +124,23 @@ defmodule ColorTest do
     end)
   end
 
-  test "the chart of the README" do
-    [code] = Regex.run(~r/```elixir\n(values = .*?)```/s, File.read!(Elixir.Path.join(__DIR__, "../README.md")), capture: :all_but_first)
+  test "a chart" do
     quiet(fn ->
-      {:ok, made} = Code.eval_string(code)
-      pixels = for <<b, g, r, a <- Vole.picture(made[:chart], {640, 320})>>, into: <<>>, do: <<r, g, b, a>>
+      values = [12, 30, 22, 48, 41, 60, 75, 58]
+      points = for {v, i} <- Enum.with_index(values), do: {60 + i * 70, 260 - v * 2.5}
+      line = Vole.Path.points(points)
+      area = Vole.Path.points(points ++ [{550, 260}, {60, 260}])
+      sky = {:gradient, {:line, {0, 60}, {0, 260}}, [{0, "2f80edaa"}, {1, "2f80ed00"}], []}
+      chart = [
+        {:rect, 0, 0, 640, 320, fill: "ffffff"},
+        for(y <- 60..260//50, do: {:line, {60, y}, {550, y}, 1, "e0e0e0"}),
+        {:path, area, fill: sky},
+        {:path, line, stroke: {3, "2f80ed", join: :round, cap: :round}},
+        {:many, {:circle, 0, 0, 5, fill: "ffffff", stroke: {2, "2f80ed"}}, points, []},
+        for({{x, _}, i} <- Enum.with_index(points), do: {:text, x - 8, 285, 13, "707070", "Q#{i + 1}", []}),
+        {:text, 60, 36, 18, "202020", "Sales", font: :bold}
+      ]
+      pixels = for <<b, g, r, a <- Vole.picture(chart, {640, 320})>>, into: <<>>, do: <<r, g, b, a>>
       Png.write(Vole.TestSetup.out("chart.png"), 640, pixels)
       look = fn x, y -> pixels |> binary_part((y * 640 + x) * 4, 3) |> :binary.bin_to_list() end
       # The middle of the last mark, the line before it, the area below, and the paper beside.

@@ -103,9 +103,9 @@ defmodule GameTest do
   end
 
   @tag skip: @skip
-  test "the game of the README" do
+  test "the game of the guide" do
     Vole.TestSetup.no_demo()
-    [_, code] = Regex.run(~r/## A game.*?```elixir\n(.*?)```/s, File.read!(Path.join(__DIR__, "../README.md")))
+    [_, code] = Regex.run(~r/# A game.*?```elixir\n(.*?)```/s, File.read!(Path.join(__DIR__, "../guides/game.md")))
     [{walk, _}] = Code.compile_string(code)
     main = fn -> Task.async(fn -> walk.main(window: false, fonts: %{}) end) end
     game = main.()

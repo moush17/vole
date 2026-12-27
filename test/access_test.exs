@@ -539,13 +539,6 @@ defmodule Vole.AccessTest do
     # Its trees are right with no reader too.
     todo(:off)
     for saved <- [true, false], do: assert(Vole.access(:main, notes.tree(page, saved), always: true) == :ok)
-    # The one of the README.
-    [_, code] = Regex.run(~r/## Screen readers.*?```elixir\n(.*?)```/s, File.read!(Path.join(__DIR__, "../README.md")))
-    :sys.replace_state(Vole.Access, &%{&1 | to: nil})
-    todo(:on)
-    send(self(), {:vole, {:access, :press, :save}})
-    assert {:save, _} = Code.eval_string(code)
-    assert read(:new).nodes.page.text == "Hello"
   end
 
   # ---- The times

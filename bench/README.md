@@ -48,6 +48,8 @@ What it does not show: a card, a window, a program in C or C++ with Skia or Cair
 
 ## Scenes on a card
 
+Vole is faster with paths that stay paths, and equal with shadows. Skia is faster with ready images, letters and a page of text.
+
 Six scenes of 1920 x 1080 into a picture and not into a window. Each frame has new places for all that moves.
 
 You need `python3` with `skia-python`, `numpy`, `glfw` and `PyOpenGL`, OpenGL 4.6 for Skia, and a driver for Vulkan. No other program may use the card. Then, in the folder of Vole:
@@ -63,7 +65,7 @@ It prints a table, and the picture of frame 60 of each scene stays in the folder
 - Draw: for Vole `Vole.show/2` and the hand-over to the card. For Skia the picture is played and flushed. The commands of Skia are called from C++ here, not from Python.
 - Card: the time between two time stamps of the card around the frame.
 - A card that waits lowers its clock, and then each frame looks some times as slow. So before each frame the card works for 20 ms, outside of all times. The program of Vole waits for the end of this work, and that of Skia does not: Skia gives its commands in parts, and so the card never waits for the next part. Without that work, the card needed 14 ms for the paths of Skia in place of 1.6.
-- Skia runs with no extra samples and with the dynamic MSAA of Ganesh. The `README.md` of Vole has the faster one for each scene.
+- Skia runs with no extra samples and with the dynamic MSAA of Ganesh. The text below takes the faster one for each scene.
 
 Measured on 2026-12-26 on Windows 11 with an NVIDIA GeForce RTX 3090 Ti, driver 621.01, and 4 threads of a desktop processor. Vole of this tree with Elixir 1.20.4 and OTP 29. skia-python 144.1, Ganesh on OpenGL 4.6, Python 3.13.17. The middle and 99 of 100 of 500 frames, each the middle of 3 runs. The middle frames of the three runs differ by 7% at most, or by 0.01 ms:
 

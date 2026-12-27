@@ -18,7 +18,7 @@ defmodule Vole.MixProject do
 
   defp docs do
     [main: "readme", source_url: "https://github.com/moush17/vole", source_ref: "v0.1.0", assets: %{"demo" => "demo"},
-     extras: ~w(README.md guides/first-window.md guides/pictures-on-a-server.md guides/form-and-screen-reader.md guides/controls.md guides/shader.md guides/test-your-program.md),
+     extras: ~w(README.md guides/first-window.md guides/pictures-on-a-server.md guides/form-and-screen-reader.md guides/controls.md guides/game.md guides/shader.md guides/test-your-program.md guides/system.md guides/limits.md),
      groups_for_extras: [Guides: ~r"^guides/"],
      # The values that `Vole` itself puts beside those of a filter.
      filter_modules: fn module, _ -> module != Vole.Filter.Own end,
@@ -34,7 +34,7 @@ defmodule Vole.MixProject do
   # registry/registry and registry/include are only for gen/, and registry/wayland has the licenses of door/src/protocols.h.
   defp files do
     # demo/controls.ex is there to copy, see guides/controls.md.
-    ~w(mix.exs README.md LICENSE guides lib demo/controls.ex door/built.exs door/doors.txt registry/LICENSE registry/UNICODE-LICENSE.txt registry/HARFBUZZ-LICENSE.txt registry/WEBP-LICENSE.txt registry/spirv.json registry/unicode.bin registry/wayland) ++
+    ~w(mix.exs README.md LICENSE guides lib demo/controls.ex door/built.exs door/doors.txt registry/README.md registry/LICENSE registry/UNICODE-LICENSE.txt registry/HARFBUZZ-LICENSE.txt registry/WEBP-LICENSE.txt registry/spirv.json registry/unicode.bin registry/wayland) ++
       # The categories of the scripts in Vole.Text.Universal, with their license.
       ["registry/use"] ++
       Enum.reject(Path.wildcard("door/src/*"), &String.ends_with?(&1, "test.cpp"))
