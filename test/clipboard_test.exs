@@ -45,6 +45,7 @@ defmodule Vole.ClipboardTest do
     Task.await(task)
     {result, div(time, 1000)}
   end
+  # Another process of the tests can close a file in between, so fewer is right too.
   defp files, do: length(File.ls!("/proc/self/fd"))
   defp utf16(text), do: :unicode.characters_to_binary(text, :utf8, {:utf16, :little})
 
@@ -74,7 +75,7 @@ defmodule Vole.ClipboardTest do
         if result == nil, do: Task.await(task)
         assert {side, result} == {side, {:ok, {:error, :timeout}}}
       end
-      assert files() == before
+      assert files() <= before
     end
 
     test "a write goes only into a pipe" do
@@ -88,7 +89,7 @@ defmodule Vole.ClipboardTest do
       :file.close(file)
       assert File.read!(path) == ""
       File.rm!(path)
-      assert files() == before
+      assert files() <= before
     end
 
     test "a sender that never ends, sends slowly, sends nothing or closes early" do
@@ -110,7 +111,7 @@ defmodule Vole.ClipboardTest do
       assert time < 90
       assert {{:ok, "abc"}, _} = read(&Pipe.write(&1, "abc"), 3)
       assert {{:error, :too_large}, _} = read(&Pipe.write(&1, "abcd"), 3)
-      assert files() == before
+      assert files() <= before
     end
 
     test "a reader that never reads, or closes early" do
@@ -128,7 +129,7 @@ defmodule Vole.ClipboardTest do
       task = Task.async(fn -> Pipe.write(write, big) end)
       assert Pipe.read(read, 1000) == {:error, :too_large}
       assert Task.await(task, 1000) == {:error, :closed}
-      assert files() == before
+      assert files() <= before
     end
   end
 

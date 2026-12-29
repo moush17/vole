@@ -19,6 +19,8 @@ defmodule Vole.Model do
     Each one is `%{image: image, sampler: sampler, set: 0}` for a shader, and `set` 1 reads with `uv1`. `images` of the model has all images. The alpha of a color is beside it
   - `moves` of a part: nil, or the first word of 30 floats, six for each of these five textures in this order. A place `{u, v}` of a texture with `{a, b, x, c, d, y}` becomes `{a * u + b * v + x, c * u + d * v + y}`
 
+  - `lights`: the lamps and suns of the file, such as `{:lamp, {0.0, 2.4, 0.0}, light: 3.2, color: {:linear, 1.0, 0.8, 0.6, 1.0}}`, as `Vole.World` takes them. Their places are those in the model.
+    `light:` is the candela or lux of the file over pi, so the picture is as in other viewers. `lights: true` of a `{:model, _, _}` puts them in the world. A light that is wrong in the file is left out
   - `clips`: a map from the name of each clip to its length in seconds. A clip with no name, or with one that another clip has, has its number in the file as text, from `"0"`
   - `node` of a part: the number of the node that carries it, when a clip can move that node, or nil. `corners`: how many corners it has
   - `skin` of a part: nil, or `%{joints: joints, count: count, first: first, sets: sets}`. Then `matrix` moves nothing, because the joints say where each corner stands
@@ -26,7 +28,7 @@ defmodule Vole.Model do
   - `move`: nil when nothing in the model can move, or the first words of the tables for clips, joints and targets. `lib/vole/model.ex` has them word by word
 
   A texture is a PNG, JPEG, WebP or KTX2 file (UASTC or ETC1S of Basis Universal), in the model or beside it. Its sampler counts, but the filter for near counts for far too.
-  These extensions work: `KHR_materials_unlit`, `KHR_materials_emissive_strength`, `KHR_texture_transform`, `KHR_mesh_quantization`, `KHR_texture_basisu` and `EXT_texture_webp`.
+  These extensions work: `KHR_materials_unlit`, `KHR_materials_emissive_strength`, `KHR_texture_transform`, `KHR_mesh_quantization`, `KHR_texture_basisu`, `KHR_lights_punctual` and `EXT_texture_webp`.
   A file that requires another one gives an error with its name. Vole leaves out points and lines. `play:` of `Vole.World` plays the clips.
   """
   # The movement for the shaders. A word is 32 bits, and a number in capitals is a whole one. All words that lead to others are checked, so a shader that keeps to the counts stays in the buffer.
@@ -43,7 +45,7 @@ defmodule Vole.Model do
   # - `targets.first`: 3 words for each target, the first WORDS of what it adds to the places, normals and tangents of the corners, 3 floats each, or 0xFFFFFFFF
   alias Vole.{Card, Gltf, Ktx2, Mesh, Options}
   alias Vole.Card.Desk
-  defstruct [:buffer, :box, :parts, :move, images: [], clips: %{}]
+  defstruct [:buffer, :box, :parts, :move, images: [], clips: %{}, lights: []]
 
   @doc """
   Reads a model, `{:ok, model}` or `{:error, text}`.
@@ -59,7 +61,7 @@ defmodule Vole.Model do
     is_integer(max) and max > 0 || raise ArgumentError, "max_bytes: is a number of bytes over 0, and not #{inspect(max, limit: 5)}"
     with {:ok, %{bytes: bytes, box: box, parts: parts, images: images} = read} <- Gltf.read(path, max), {:ok, buffer} <- buffer(path, max, bytes, places(read), o[:owner]) do
       case images(images, o[:owner]) do
-        {:ok, images} -> {:ok, %__MODULE__{buffer: buffer, box: box, parts: Enum.map(parts, &with_images(&1, images)), images: Map.values(images), clips: read.clips, move: read.move}}
+        {:ok, images} -> {:ok, %__MODULE__{buffer: buffer, box: box, parts: Enum.map(parts, &with_images(&1, images)), images: Map.values(images), clips: read.clips, move: read.move, lights: read.lights}}
         error -> Card.free(buffer); error
       end
     end

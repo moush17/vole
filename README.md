@@ -25,7 +25,7 @@ A picture is a list. Any process can show one, and Vole keeps it on the screen u
 You need Elixir 1.20 and a driver for Vulkan 1.4 ([details](guides/system.md)). Add this to `deps` in `mix.exs`:
 
 ```elixir
-{:vole, "~> 0.5"}
+{:vole, "~> 0.6"}
 ```
 
 Then run `mix deps.get` and `mix run hello.exs`.
@@ -55,7 +55,7 @@ It has no ready set of buttons and menus. You draw them, or you copy [this file]
 
 ## Before you use it
 
-This is version 0.5, and names can still change. It ran on one NVIDIA card with Windows 11, and on Linux only without a graphics card. [What it cannot do, and what is not tested](guides/limits.md).
+This is version 0.6, and names can still change. It ran on one NVIDIA card with Windows 11, and on Linux only without a graphics card. [What it cannot do, and what is not tested](guides/limits.md).
 
 Skia, the renderer of Chrome, is faster in most scenes. Vole is faster with many complex paths. [The numbers](https://github.com/moush17/vole/blob/HEAD/bench/README.md).
 

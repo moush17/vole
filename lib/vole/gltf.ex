@@ -14,7 +14,7 @@ defmodule Vole.Gltf do
   @most 0xFFFFFFFFFFFF
   @types %{5120 => 1, 5121 => 1, 5122 => 2, 5123 => 2, 5125 => 4, 5126 => 4}
   @kinds %{"SCALAR" => 1, "VEC2" => 2, "VEC3" => 3, "VEC4" => 4, "MAT4" => 16}
-  @extensions ~w(KHR_materials_unlit KHR_materials_emissive_strength KHR_texture_transform KHR_mesh_quantization KHR_texture_basisu EXT_texture_webp)
+  @extensions ~w(KHR_materials_unlit KHR_materials_emissive_strength KHR_texture_transform KHR_mesh_quantization KHR_texture_basisu EXT_texture_webp KHR_lights_punctual)
   # In this order the numbers of `moves` stand in the buffer, and `Vole.World.Shaders` reads them so.
   @textures [:color, :metallic_roughness, :normal, :occlusion, :emissive]
   # As the most corners of one draw in `Vole.Card.Passes`, but for a whole model: a small file can show one mesh many times.
@@ -32,7 +32,7 @@ defmodule Vole.Gltf do
   def moves, do: @moves
 
   @doc """
-  Gives `{:ok, %{bytes: bytes, box: box, parts: parts, images: images, clips: clips, move: move}}` or `{:error, text}`, see `Vole.Model`. `max` is the most bytes of the file and the model together.
+  Gives `{:ok, %{bytes: bytes, box: box, parts: parts, images: images, clips: clips, move: move, lights: lights}}` or `{:error, text}`, see `Vole.Model`. `max` is the most bytes of the file and the model together.
   A texture of a part has the `key` of its image here, and the options of its sampler. With `images: false` the images are not looked at.
   """
   def read(path, max, opts \\ []) do
@@ -48,11 +48,12 @@ defmodule Vole.Gltf do
   end
 
   defp made(path, max, images) do
-    st = %{path: path, left: max, max: max, json: %{}, bin: nil, buffers: %{}, meshes: %{}, seen: %{}, known: %{}, order: [], blocks: [], at: 0, parts: [], images: %{}, extensions: []}
+    st = %{path: path, left: max, max: max, json: %{}, bin: nil, buffers: %{}, meshes: %{}, seen: %{}, known: %{}, order: [], blocks: [], at: 0, parts: [], lights: [], images: %{}, extensions: []}
     {json, st} = json(st)
     named = list(json, "extensionsUsed") ++ list(json, "extensionsRequired")
     st = %{st | extensions: Enum.filter(@extensions, &(&1 in named))}
     st = %{st | json: Map.new(~w(accessors buffers bufferViews images materials meshes nodes samplers scenes skins textures), &{&1, List.to_tuple(list(json, &1))})}
+    st = put_in(st.json["lights"], List.to_tuple(right(fn -> list(extension(st, json, "KHR_lights_punctual") || %{}, "lights") end) || []))
     st = walk(st, roots(st, json), nil, @here)
     st.parts == [] && wrong("has no triangles in its scene")
     corners = st.parts |> Enum.map(& &1.count) |> Enum.sum()
@@ -69,7 +70,7 @@ defmodule Vole.Gltf do
     parts = for part <- Enum.reverse(st.parts), do: part |> boxed(boxes, skins) |> Map.delete(:from)
     box = parts |> Enum.map(& &1.box) |> Enum.reduce(&around/2)
     for corner <- Tuple.to_list(box), v <- Tuple.to_list(corner), do: abs(v) <= 1.0e28 || wrong("is too large")
-    {:ok, %{bytes: IO.iodata_to_binary(bytes), box: box, parts: parts, images: images, move: move, clips: Map.new(clips, fn {name, clocks} -> {name, clocks |> Enum.map(&boxes[&1]) |> Enum.max(fn -> 0.0 end)} end)}}
+    {:ok, %{bytes: IO.iodata_to_binary(bytes), box: box, parts: parts, lights: Enum.reverse(st.lights), images: images, move: move, clips: Map.new(clips, fn {name, clocks} -> {name, clocks |> Enum.map(&boxes[&1]) |> Enum.max(fn -> 0.0 end)} end)}}
   catch
     {:wrong, why} -> {:error, "the model #{path} #{why}"}
   end
@@ -228,8 +229,40 @@ defmodule Vole.Gltf do
       matrix = times(matrix, matrix(node))
       st = %{st | seen: Map.put(st.seen, i, parent), order: [i | st.order]}
       st = if node["mesh"] == nil, do: st, else: mesh(st, i, node, matrix)
+      st = light(st, right(fn -> light(st, node, matrix) end))
       walk(st, list(node, "children"), i, matrix)
     end)
+  end
+
+  # A light that is wrong is left out, because the model is there without it. So this gives nil in place of an error.
+  defp right(read), do: (try do read.() catch {:wrong, _} -> nil end)
+  defp light(st, nil), do: st
+  # Many nodes can have the same light.
+  defp light(st, light), do: %{spend(st, 500) | lights: [light | st.lights]}
+  # A light goes along -Z of its node, and the scale of the node changes nothing of it. The file has candela and lux. A white sheet needs pi of them to be white, and that is `light: 1.0` of a world.
+  defp light(st, node, {_, _, c, x, _, _, f, y, _, _, k, z}) do
+    more = extension(st, node, "KHR_lights_punctual")
+    light = more && item(st, "lights", more["light"])
+    light && light(light, {x, y, z}, {c, f, k})
+  end
+  defp light(light, {x, y, z}, {c, f, k}) do
+    one = fn map, key, default -> if(map[key] == nil, do: default, else: max(number(map[key], key), 0.0)) end
+    [r, g, b] = for v <- numbers(light, "color", [1.0, 1.0, 1.0]), do: v |> max(0.0) |> min(1.0)
+    opts = [light: one.(light, "intensity", 1.0) / :math.pi(), color: {:linear, r, g, b, 1.0}]
+    # Some files have the largest float for a light with no end.
+    range = light["range"]
+    lamp = if(is_number(range) and range >= 1.0e-10 and range <= 1.0e12, do: opts ++ [reach: range * 1.0], else: opts)
+    long = :math.sqrt(c * c + f * f + k * k)
+    # A node with the scale 0 has no direction, and then its light goes along that of the file.
+    toward = if(long > 1.0e-15, do: {-c / long, -f / long, -k / long}, else: {0.0, 0.0, -1.0})
+    case light["type"] do
+      "directional" -> {:sun, toward, opts}
+      "point" -> {:lamp, {x, y, z}, lamp}
+      "spot" ->
+        half = (light["spot"] || %{}) |> map("spot") |> one.("outerConeAngle", :math.pi() / 4)
+        {:lamp, {x, y, z}, lamp ++ [toward: toward, angle: 2 * (half |> max(0.0005) |> min(:math.pi() / 2))]}
+      other -> wrong("has a light of the type #{show(other)}")
+    end
   end
 
   # Three rows with four numbers. The file has columns, and its last row is always 0, 0, 0, 1.

@@ -4,12 +4,12 @@ defmodule Vole.World.CullShaders do
   # `see` tests blocks of 256 places and writes a bit for each place and their count, `sum` adds the counts up, and `list` writes the numbers of the places. So the list has the order of the places, and each frame draws the same.
   # A place is three rows of 4 floats. The ones from the program can have any numbers, and one with an endless number, or with none, is left out.
   use Vole.Shader
-  import Vole.World.Shaders, only: [endless: 1, kept: 1, large: 1, stand: 7, thrown: 6]
+  import Vole.World.Shaders, only: [endless: 1, kept: 2, large: 1, stand: 7, thrown: 6]
   alias Vole.World.Shaders.{Head, Push}
 
   @block 256
 
-  # `places` is the buffer of the places, `rows` and `words` are the values of `live:`, and `out` is the buffer of the window. The test is against the view with the number `view` in `head`, for an image of `size` pixels. The sun has views too.
+  # `places` is the buffer of the places, `rows` and `words` are the values of `live:`, and `out` is the buffer of the window. The test is against the view with the number `view` in `head`, for an image of `size` pixels. The sun and the lamps have views too.
   # The group is at `at` in `live:`, in steps of 16 bytes: its matrix, the count of its places, then for each part the ball in the model (with a radius under 0 it is always in view), the count of its indices and the first one.
   # In `out`, in words: `commands` has 5 for each part. `blocks` has 9 for each block of each part: 8 with a bit for each place, then the count, and after `sum` the count of all blocks before it. `list` has `room` for each part.
   defgpustruct See, places: address(vec4), rows: address(vec4), words: address(uvec4), head: address(Head), out: address(u32), size: vec2, view: u32, at: u32, room: u32, commands: u32, blocks: u32, list: u32
@@ -113,13 +113,13 @@ defmodule Vole.World.CullShaders do
 
   # A corner at one of many places. The group moves the place, and the place moves the part.
   defshader :vertex, corner(p :: push(Push)), do: standing(p, vertex_index(), instance_index())
-  # The same for a view of the sun, as in `Vole.World.Shaders`.
+  # The same for a view of the sun or a lamp, as in `Vole.World.Shaders`.
   defshader :vertex, cast(p :: push(Push)) do
     {a, b, c} = placed(p, instance_index())
     {d, e, f} = {p.rows[p.row], p.rows[p.row + 1], p.rows[p.row + 2]}
     thrown(p, vertex_index(), 0, under(a, d, e, f), under(b, d, e, f), under(c, d, e, f))
   end
-  defshader :vertex, cast_holes(p :: push(Push)), do: kept(standing(p, vertex_index(), instance_index()))
+  defshader :vertex, cast_holes(p :: push(Push)), do: kept(p, standing(p, vertex_index(), instance_index()))
 
   defgpup placed(p :: Push, i :: u32) do
     m = p.many

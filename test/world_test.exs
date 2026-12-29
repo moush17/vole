@@ -257,7 +257,7 @@ defmodule WorldTest do
     red = glow("red", &Gltf.box/1, [1, 0, 0])
     for {things, opts, text} <- [
       {[{:sky, 1}], [], ~r/a world has \{:model, model\}.*\{:sun, direction\} now,.* and not \{:sky, 1\}/},
-      {[{:model, red, clip: "Run"}], [], ~r/unknown keys \[:clip\], the allowed keys are: \[:at, :turn, :scale, :matrix, :play\]/},
+      {[{:model, red, clip: "Run"}], [], ~r/unknown keys \[:clip\], the allowed keys are: \[:at, :turn, :scale, :matrix, :play, :lights\]/},
       {[{:model, red, play: "Run"}], [], ~r/this model has no clip "Run". It has no clips/},
       {[{:sun, {0, -1, 0}, glow: true}], [], ~r/unknown keys \[:glow\].*\[:light, :color, :shadow\]/},
       {[{:model, "helmet.glb"}], [], ~r/Vole.Model.load/},

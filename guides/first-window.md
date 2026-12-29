@@ -14,7 +14,7 @@ cd hello
 Open `mix.exs` and put this line into the list of `deps`:
 
 ```elixir
-{:vole, "~> 0.5"}
+{:vole, "~> 0.6"}
 ```
 
 Then call `mix deps.get`, and after it `mix compile`.

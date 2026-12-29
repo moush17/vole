@@ -1,6 +1,6 @@
 # Limits
 
-This is version 0.5. Names and options can still change before 1.0.
+This is version 0.6. Names and options can still change before 1.0.
 
 ## Not tested
 
@@ -37,13 +37,14 @@ This is version 0.5. Names and options can still change before 1.0.
 ## 3D
 
 - A world has one sun, at most 64 lamps, and a sky of two colors. It has no light from a picture.
-- Lamps throw no shadows, so their light also goes through walls.
-- Shadows have the pixels of their images. Where two surfaces meet, such as a box on a floor, a thin dark line can show on the lit side. At the foot of a wall with no thickness, a little light comes through. A larger `size:` or a smaller `to:` makes both thinner. Glass throws no shadow. The card draws what throws a shadow up to five times, so a very large model is faster with `shadow: false`.
-- `Vole.Model` reads glTF 2.0 files. It leaves out their cameras and lights, and their points and lines. A file that needs a compressed form (Draco, meshopt) gives an error.
+- A lamp with no `shadow: true` also lights what is behind a wall. The shadows of all lamps take at most 24 images, six for a lamp to all sides and one for a cone. The card draws the world one more time for each image.
+- Shadows have the pixels of their images. Where two surfaces meet, such as a box on a floor, a thin dark line can show on the lit side. At the foot of a wall with no thickness, a little light comes through. A larger `size:` or a smaller `to:` makes both thinner. Glass throws no shadow. For a sun, the card draws what throws a shadow up to five times, so a very large model is faster with `shadow: false`.
+- `Vole.Model` reads glTF 2.0 files. It leaves out their cameras, and their points and lines. A file that needs a compressed form (Draco, meshopt) gives an error.
+- With `lights: true`, the lamps of a file stay where they are at rest, also when a clip moves their node. The edge of each cone has the softness of Vole, and not that of the file. `{:many, model, places}` has no `lights:`.
 - A texture of a model has one filter for near and far. When its file asks for two, Vole takes the one for near.
 - Clear parts stand in order by the middle of their box, so two that go through each other can be in the wrong order. They do not bend what is behind them.
 - All `{:model, model}` with the same model share one draw for each part. Those that a clip moves have draws of their own, and so have mirrors. A clear part is one draw for each thing.
-- A world has at most 21,841 parts, or 21,829 with shadows, counted for each thing. A thing that moves takes the room of four parts more, and a lamp that of one.
+- A world has at most 21,841 parts, or 21,829 with shadows, counted for each thing. A thing that moves takes the room of four parts more, a lamp that of one, and each image for the shadow of a lamp that of three.
 - Each part of the model in `{:many, model, places}` is one draw for all places, and it takes the room of two parts. A group takes the room of two parts more. All corners at all places are at most 268,435,456 in a world.
 - Glass of one `{:many, ...}` is drawn in the order of its places, and the whole group stands in the order of clear parts as one. With `play:`, the parts that a clip can move are also drawn out of view.
 - The places in a buffer of `Vole.Card` need `camera:`. With `flat:`, they show up to 1,000 times the height of the view from `to:`.

@@ -33,6 +33,8 @@ Drag with the left button to turn the model, and use the wheel to go nearer.
 - A place is `{x, y, z}` in meters: x goes to the right, y up, and z to you.
 - The sun shines along its three numbers, here to the left, down and away from you. It throws shadows, and `{:sun, {-1, -2, -1}, shadow: false}` has none.
 - `{:lamp, {0, 2, 1}}` in the list is a lamp at that place, and its light gets weaker with the distance. For a night, leave out the sun and add `{:sky, {"1a2238", "0c0a08"}}`, the soft light from above and from below.
+- The light of a lamp goes through walls, until it has `shadow: true`: `{:lamp, {0, 2, 1}, shadow: true}`. A lamp that shines down only, such as `{:lamp, {0, 2, 1}, toward: {0, -1, 0}, angle: 1.5, shadow: true}`, needs much less work for it.
+- A file can have lamps of its own: `{:model, model, lights: true}` turns them on. When they are too bright, `lights: [light: 0.01]` gives a hundredth of their light.
 - The camera is the place that you look from. `Vole.Orbit` moves it with the mouse.
 
 ## Many things that move
@@ -93,6 +95,6 @@ A face is three places, counted from 0 and against the clock as you see them. In
 
 ## What is there, and what is not
 
-The colors and images of the file, metal, glow, glass, parts with holes, movement, lamps and the shadows of the sun are there. Light from a picture of a room or a sky is not there yet.
+The colors and images of the file, metal, glow, glass, parts with holes, movement, lamps and shadows are there. Light from a picture of a room or a sky is not there yet.
 
 The docs of `Vole.World` have all options, and [Limits](limits.md) has the rest.

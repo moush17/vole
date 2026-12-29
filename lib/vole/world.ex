@@ -17,6 +17,9 @@ defmodule Vole.World do
     - `play: "Run"` plays a clip of the file again and again, with no more calls. `model.clips` has the names. All that play the same clip move in step
     - `play: {"Run", start: Vole.now()}` begins it at that moment (later calls take the same number), `speed: 2` plays it in half the time, and `at: 0.5` stands still at that second of the clip
     - `play: [{"Walk", 0.3}, {"Run", 0.7, speed: 2}]` mixes up to four clips by their weights. Without `play:`, a model stands as its file says
+    - `lights: true` turns on the lamps and the sun of the file, which `model.lights` has. `lights: [light: 0.01, shadow: true]` gives all of them that part of their light, and shadows.
+      Without `shadow:`, the sun throws shadows and the lamps throw none. A file with more than four lamps to all sides has too many for `shadow: true`: then put those of `model.lights` in the list by hand
+      Many programs write very bright lights, so begin with a small part. A `scale:` moves the lamps, and their light stays the same
   - `{:many, model, places}` or `{:many, model, places, options}`: one model at up to millions of places, see "Many of one model". The options are those of `:model`, and they move the whole group
   - `{:sun, direction}` or `{:sun, direction, options}`: the light goes along `direction`, so `{0, -1, 0}` comes from above. A world has one sun, or none
     - `light: 1.0`: with it, a white sheet that faces the sun is white. `color: "ffffff"`
@@ -29,7 +32,10 @@ defmodule Vole.World do
     - `light: 1.0`: with it, a white sheet that faces the lamp from one meter away is white. At two meters it gets a quarter of that light. `color: "ffffff"`
     - `reach: 5` is where its light ends softly, in meters. Without it, it ends where a white sheet is nearly black. With a smaller one, the picture takes less time
     - `toward: {0, -1, 0}` makes a cone in that direction, and `angle: 0.8` is the whole angle of it. Its edge is soft
-    - It throws no shadows, so its light also goes through a wall
+    - `shadow: true` makes it throw shadows, and without it the light also goes through a wall. `shadow: [size: 1024]` is how fine they are, from 128 to 4096 (512)
+    - A shadow takes one image of that many pixels on each side with a cone up to `angle: 2.4`, and six without one. A world has at most 24 of them
+    - The card draws the world one more time for each image, so give a lamp a cone where you can. With a smaller `reach:`, fewer places of a `:many` are drawn
+    - Glass throws none. What is around the lamp, such as its bulb, hides the light when it is no glass
   - `{:sky, {above, below}}`: the two colors of the soft light from all sides, such as `{:sky, {"1a2238", "0c0a08"}}` for a night. `light: 1.0` is how strong it is. A world has one sky, and `back:` stays the color behind all
 
   Without `:sky`, the soft light is nearly white, so no side is black. A surface has its color, metal, roughness and glow from the file, as numbers and as textures. A normal texture bends the light on it.
@@ -67,8 +73,10 @@ defmodule Vole.World do
   # The light of the sky from above and from below, without `:sky`.
   @sky {{0.20, 0.22, 0.25}, {0.10, 0.09, 0.08}}
   @lamps 64
+  # The images for the shadows of all lamps. The head has room for so many of each kind, see `bits` in `Shaders.Head`.
+  @images 24
   @none 0xFFFFFFFF
-  # `live:` has room for 1 MB (`Vole.Card.Passes.live/3`): 144 bytes for `Shaders.Head`, four more of these for the views of the sun with shadows, 48 for each part, then 176 for each thing that moves, less than four parts, and 64 with 32 for each part for `{:many, _, _}`, less than two parts and one for each. A lamp has 48.
+  # `live:` has room for 1 MB (`Vole.Card.Passes.live/3`): 144 bytes for `Shaders.Head`, four more of these for the views of the sun with shadows and one for each image of a lamp, 48 for each part, then 176 for each thing that moves, less than four parts, and 64 with 32 for each part for `{:many, _, _}`, less than two parts and one for each. A lamp has 48.
   @most div(1_048_520 - 144, 48)
   # The steps of 16 bytes in one head.
   @head 9
@@ -82,7 +90,7 @@ defmodule Vole.World do
       World.show([{:model, helmet, at: {0, 1, 0}, turn: 0.5}, {:sun, {-1, -2, -1}}], camera: orbit, back: "202428")
 
   The answer is `:ok`, or `{:error, :new_card}` when the card was lost in this call: then call it again. The world stays until this process shows another one or ends, and `Vole.scene(nil)` takes it away. `World.show([])` also gives back its memory. A new size of the window needs no call.
-  A new camera, place, sun, lamp, sky, clip or weight costs almost nothing. Other models make a new scene, and so does a new order of clear parts.
+  A new camera, place, sun, lamp, sky, clip or weight costs almost nothing. Other models make a new scene, and so does a new order of clear parts. A lamp that gets or loses its shadow, or another `size:` of one, can also make one.
   New places of a `:many` make one only when they need more or much less memory, or when the first scale under 0 comes or the last one goes.
 
   - `camera:` see above. `window: :main`. `back: "000000"` is the color behind all. `samples: 4` makes smooth edges, and 1 does not
@@ -98,11 +106,11 @@ defmodule Vole.World do
     key = key(world, order, o)
     if old && old.input && old.key == key && Card.input(name) == old.input do
       case written(world, {:places, name}) do
-        {:ok, world} -> Process.put({__MODULE__, name}, %{old | things: things, world: world}); Card.put_live(old.input, live(world, heads, with({_, images} <- Process.get({__MODULE__, {:shadow, name}}), do: images)))
+        {:ok, world} -> Process.put({__MODULE__, name}, %{old | things: things, world: world}); Card.put_live(old.input, live(world, heads, for(kind <- [:shadow, :lamps], {_, images} <- [Process.get({__MODULE__, {kind, name}})], image <- images, do: image)))
         error -> Process.delete({__MODULE__, name}); error
       end
     else
-      for {{__MODULE__, {kind, window}}, _} <- Process.get(), kind in [:places, :room, :shadow], window not in [name, :passes], Card.input(window) == nil, do: (forget(kind, window); Process.delete({__MODULE__, {kind, window}}); Process.delete({__MODULE__, window}))
+      for {{__MODULE__, {kind, window}}, _} <- Process.get(), kind in [:places, :room, :shadow, :lamps], window not in [name, :passes], Card.input(window) == nil, do: (forget(kind, window); Process.delete({__MODULE__, {kind, window}}); Process.delete({__MODULE__, window}))
       with_places({:places, name}, world, fn world ->
         answer = with_made(name, world, fn room, images -> Vole.scene(passes!(world, order, o, room, images), live: live(world, heads, images), window: name) end)
         # After `{:error, :new_card}` the scene from before is there again, with memory of another size. So the next call makes a new one.
@@ -114,7 +122,7 @@ defmodule Vole.World do
   # A window that closed, or whose scene is another one now, needs nothing of its last world.
   defp forget(:places, window), do: with_places({:places, window}, %{fields: []}, fn _ -> :ok end)
   defp forget(kind, window), do: with_made({kind, window}, nil, nil, fn _ -> :ok end)
-  defp key(world, order, o), do: {world.sets, for(f <- world.fields, do: {f.buffer, f.room, f.sides}), world.size, order, o[:samples], o[:back]}
+  defp key(world, order, o), do: {world.sets, for(f <- world.fields, do: {f.buffer, f.room, f.sides}), world.size, world.sizes, order, o[:samples], o[:back]}
 
   @doc """
   The world as `{passes, live}`, for a program that adds passes of its own.
@@ -124,7 +132,7 @@ defmodule Vole.World do
 
   It takes the options of `show/2` without `window:`. The pass draws to `:screen`. With the same models, the `live` of a later call goes to `Vole.Card.live/2`.
   The order of clear parts is in the passes, so with more than one of them a camera on another side needs its own passes.
-  With shadows, models that move or a `:many`, the passes before the last one work for it, so keep all passes in their order. They are good until the next call with other models, another `size:` of the shadows or another room for places, and two windows need `show/2` or two processes.
+  With shadows, models that move or a `:many`, the passes before the last one work for it, so keep all passes in their order. They are good until the next call with other models, other lamps with a shadow, another `size:` of the shadows or another room for places, and two windows need `show/2` or two processes.
   """
   def passes(things, opts \\ []) do
     o = Options.check!(opts, @opts)
@@ -180,11 +188,13 @@ defmodule Vole.World do
     with {kind, why, trace} when kind != :ok <- result, do: :erlang.raise(kind, why, trace), else: ({:ok, answer, _} -> answer)
   end
 
-  # What the passes of one window write: `fun` gets the buffer for the poses, the moved corners and the lists of places in view, and the four images for the shadows of the sun. Each is nil when no pass needs it.
+  # What the passes of one window write: `fun` gets the buffer for the poses, the moved corners and the lists of places in view, and the images for the shadows, the four of the sun and then those of the lamps. The buffer is nil when no pass needs it.
   # They stay when the next world needs those of the same size.
   defp with_made(window, world, fun) do
     with_made({:room, window}, if(world.room > 0, do: world.room), fn -> Card.buffer(world.room, name: Desk.quiet()) end, fn room ->
-      with_made({:shadow, window}, world.size, fn -> images(world.size, 4) end, &fun.(room, &1))
+      with_made({:shadow, window}, world.size, fn -> images(List.duplicate(world.size, 4)) end, fn sun ->
+        with_made({:lamps, window}, if(world.sizes != [], do: world.sizes), fn -> images(world.sizes) end, &fun.(room, (sun || []) ++ (&1 || [])))
+      end)
     end)
   end
   # When `fun` fails, what was there before stays, because its scene is there again.
@@ -201,11 +211,11 @@ defmodule Vole.World do
       for {_, made} = one <- Enum.uniq([old, new]), one != kept, object <- List.wrap(made), Desk.here?(object), do: Card.free(object)
     end
   end
-  defp images(_, 0), do: []
-  defp images(size, n) do
+  defp images([]), do: []
+  defp images([size | sizes]) do
     image = Card.image({size, size}, format: :depth, name: "shadow")
     # The card can have no memory for the next one.
-    try do [image | images(size, n - 1)] catch kind, why -> Card.free(image); :erlang.raise(kind, why, __STACKTRACE__) end
+    try do [image | images(sizes)] catch kind, why -> Card.free(image); :erlang.raise(kind, why, __STACKTRACE__) end
   end
 
   # ---- The things
@@ -213,17 +223,20 @@ defmodule Vole.World do
   # `sets` is what the passes come from, see `sets/2`. `groups` and `room` are those of `groups/2`. `rows` are the bytes of all parts, set after set,
   # `places` the box and the matrix of each thing for `box/1`, and `clear` the number and the middle of each clear part.
   # `shadow` is `{to, size}` or nil, `size` the pixels of a shadow image or nil, and `box` the box around all with shadows. `first` is the first row of the parts in `live:`, in steps of 16 bytes.
-  # `lamps` is the count of the lamps with their first row. Those that are not there have rows of 0 where there is room, so another count makes no new scene.
+  # `lamps` is what `Shaders.Head` has of them in `bits`. Those that are not there have rows of 0 where there is room, so another count makes no new scene. `views` are the views of those with a shadow, and `sizes` the pixels of their images.
   # A field is one `{:many, _, _, _}`, see `field!/5`. For the other tables its model is one that stands at `@here`. `free` says that nobody knows where the places of one are.
   defp world!(things, key) do
-    things = things |> Options.proper!("a world is a list of things such as {:model, model}") |> Enum.map(&thing!/1)
+    things = things |> Options.proper!("a world is a list of things such as {:model, model}") |> Enum.flat_map(&things!/1)
     suns = for {:sun, toward, light, shadow} <- things, do: {toward, light, shadow}
     match?([_, _ | _], suns) && bad("a world has one sun, and here are #{length(suns)}")
     skies = for {:sky, high, low} <- things, do: {high, low}
     match?([_, _ | _], skies) && bad("a world has one sky, and here are #{length(skies)}")
-    lamps = for {:lamp, bytes} <- things, do: bytes
+    # First those with six images, then those with one, then all others.
+    lamps = for({:lamp, bytes, size, views} <- things, do: {bytes, size, views}) |> Enum.sort_by(fn {_, _, views} -> -length(views) end)
     lit = length(lamps)
     lit <= @lamps || bad("a world has at most #{@lamps} lamps, and here are #{lit}")
+    {cubes, cones} = {Enum.count(lamps, &match?({_, _, [_, _ | _]}, &1)), Enum.count(lamps, &match?({_, _, [_]}, &1))}
+    6 * cubes + cones <= @images || bad("the shadows of all lamps in a world take at most #{@images} images, and here are #{6 * cubes + cones}. A lamp with a cone (toward: with an angle: up to 2.4) takes one, and each other lamp takes six. So give a cone to some lamps, or a shadow to fewer of them")
     before = Process.get({__MODULE__, key}, [])
     {models, fields} = Enum.reduce(for({:model, _, _, _, _} = one <- things, do: one), {[], []}, fn
       {_, model, m, play, nil}, {models, fields} -> {[{model, m, play, nil} | models], fields}
@@ -235,7 +248,8 @@ defmodule Vole.World do
     moving = for(s <- sets, s.moves, do: s.count) |> Enum.sum()
     {toward, sun, shadow} = List.first(suns, {{0.0, 1.0, 0.0}, {0.0, 0.0, 0.0}, nil})
     shadow = if(sets != [] and sun != {0.0, 0.0, 0.0}, do: shadow)
-    heads = if(shadow, do: 5, else: 1)
+    {cubes, cones, sizes, views} = if(sets == [], do: {0, 0, [], []}, else: {cubes, cones, for({_, size, views} <- lamps, _ <- views, do: size), Enum.flat_map(lamps, &elem(&1, 2))})
+    heads = if(shadow, do: 5, else: 1) + length(sizes)
     most = @most - div(16 * @head * (heads - 1), 48)
     free = most - count - 4 * moving - Enum.sum(for(f <- fields, do: 2 + length(f.model.parts)))
     lit <= free ||
@@ -253,8 +267,8 @@ defmodule Vole.World do
     rows = for({_, things} <- all, {{model, m, _, _}, _} <- things, part <- model.parts, into: <<>>, do: if(part.skin, do: @here, else: times(m, part.matrix)) |> row()) <>
       for(group <- groups, {first, _} <- group.sets, {{_, m, play, _}, _} <- things[first], into: <<>>, do: row(m) <> play) <> for(f <- fields, into: <<>>, do: f.table)
     %{sets: sets, groups: groups, fields: fields, room: room, clear: clear(all, fields), sun: {toward, sun}, shadow: shadow, size: shadow && elem(shadow, 1), first: first,
-      places: places, box: if(shadow, do: whole(places)), free: Enum.any?(fields, &(&1.list == nil)), sky: List.first(skies, @sky), lamps: {lit, first + div(byte_size(rows), 16)},
-      rows: IO.iodata_to_binary([rows, lamps, <<0::size(384 * (min(@lamps, free) - lit))>>])}
+      places: places, box: if(shadow, do: whole(places)), free: Enum.any?(fields, &(&1.list == nil)), sky: List.first(skies, @sky), lamps: 2 * lit + 256 * (first + div(byte_size(rows), 16)) + 0x1000000 * (cubes + 8 * cones), sizes: sizes, views: views,
+      rows: IO.iodata_to_binary([rows, for({bytes, _, _} <- lamps, do: bytes), <<0::size(384 * (min(@lamps, free) - lit))>>])}
   end
 
   # The things that share their draws: `[{set, [{thing, its number in the list}]}]` and the count of all parts. They have the same model and move or not, all or none are mirrors, and a field stands alone.
@@ -337,7 +351,7 @@ defmodule Vole.World do
     {plus(least, {-wide, Enum.min(up), -wide}), plus(most, {wide, Enum.max(up), wide})}
   end
 
-  # Where the lists of each field are in the buffer of the window, in words, see `Vole.World.CullShaders.See`: `views` has `{commands, blocks, list}` for the camera and each view of the sun.
+  # Where the lists of each field are in the buffer of the window, in words, see `Vole.World.CullShaders.See`: `views` has `{commands, blocks, list}` for the camera and each view that has shadows.
   # `at` is its first row in `live:`. A command has 5 words, and a draw counts the commands from the start of the buffer.
   defp fields(fields, room, row, views) do
     {fields, {to, _}} = Enum.map_reduce(fields, {div(room, 4), row}, fn %{room: room, model: %{parts: parts}} = f, {to, row} ->
@@ -392,6 +406,38 @@ defmodule Vole.World do
     for {i, {x, y, z}} <- all, do: {i, {round(x / step) * step, round(y / step) * step, round(z / step) * step}}
   end
 
+  # A model with `lights:`, and its lights after it.
+  defp things!({:model, %Model{} = model, opts} = thing) do
+    {:model, _, m, _, _} = one = thing!(thing)
+    # What `lights:` changes: the part of the light, and the shadow of each kind.
+    {part, shadow} = case opts[:lights] do
+      off when off in [nil, false] -> {nil, []}
+      true -> {1.0, []}
+      more when is_list(more) ->
+        o = Options.check!(more, [:shadow, light: 1.0])
+        o[:shadow] in [nil, true, false] || bad("shadow: of lights: is true or false, and not #{inspect(o[:shadow], limit: 5, printable_limit: 40)}. For a size, put the lamps of model.lights in the list by hand")
+        {number!(o[:light], "light: of lights:"), if(o[:shadow] == nil, do: [], else: [shadow: o[:shadow]])}
+      other -> bad("lights: is true, false, or options such as [light: 0.01, shadow: true], and not #{inspect(other, limit: 5, printable_limit: 40)}")
+    end
+    # A model with the scale 0 has no directions, and then its lights keep those of the file.
+    along = fn way ->
+      {x, y, z} = to = times(m |> put_elem(3, 0.0) |> put_elem(7, 0.0) |> put_elem(11, 0.0), way)
+      if(Enum.max([abs(x), abs(y), abs(z)]) > 1.0e-30, do: to, else: way)
+    end
+    # A program can put lights of its own there, also with no options.
+    lights = for light <- if(part, do: model.lights, else: []) do
+      {kind, at, opts} = if(tuple_size(light) == 2, do: Tuple.insert_at(light, 2, []), else: light)
+      opts = opts |> Keyword.update(:light, part, &(&1 * part)) |> Keyword.merge(shadow)
+      case {kind, opts[:toward]} do
+        {:sun, _} -> {:sun, along.(at), opts}
+        {:lamp, nil} -> {:lamp, times(m, at), opts}
+        {:lamp, toward} -> {:lamp, times(m, at), Keyword.put(opts, :toward, along.(toward))}
+      end
+    end
+    [one | Enum.map(lights, &thing!/1)]
+  end
+  defp things!(thing), do: [thing!(thing)]
+
   defp thing!({:model, model}), do: thing!({:model, model, []})
   defp thing!({:model, %Model{} = model, opts}), do: thing!(model, opts, nil)
   defp thing!({:model, other, _}), do: model!(other)
@@ -408,7 +454,7 @@ defmodule Vole.World do
   end
   defp thing!({:lamp, place}), do: thing!({:lamp, place, []})
   defp thing!({:lamp, place, opts}) do
-    o = Options.check!(opts, [:reach, :toward, :angle, light: 1.0, color: "ffffff"])
+    o = Options.check!(opts, [:reach, :toward, :angle, light: 1.0, color: "ffffff", shadow: false])
     {{x, y, z}, reach, angle} = {point!(place, "the place of a lamp"), o[:reach], o[:angle]}
     {r, g, b} = light!(o[:light], o[:color], :math.pi(), "a lamp")
     reach == nil or (is_number(reach) and reach >= 1.0e-10 and reach <= 1.0e15) || bad("reach: of a lamp is how far its light goes in meters, a number from 1.0e-10 to 1.0e15, and not #{inspect(reach, limit: 5)}")
@@ -423,7 +469,14 @@ defmodule Vole.World do
         [edge, whole] = for k <- [0.25, 0.2], do: 4 * :math.sin(k * (angle || 0.8)) ** 2
         {one!(point!(toward, "toward: of a lamp"), "toward: of a lamp has a length, and {0, 0, 0} has none"), edge, 1 / (edge - whole)}
     end
-    {:lamp, for(v <- [x, y, z, 1 / (reach * reach), r, g, b, edge, u, v, w, soft], into: <<>>, do: <<v::float-little-32>>)}
+    size = lamp_shadow!(o[:shadow])
+    # A wide cone in one image has few pixels in its middle, so it gets the six sides of a cube. Their order is that of `facing` in `Vole.World.Shaders`.
+    views = cond do
+      size == nil -> []
+      o[:toward] && (angle || 0.8) <= 2.4 -> [view({x, y, z}, {-u, -v, -w}, angle || 0.8, reach, size)]
+      true -> for back <- [{-1.0, 0.0, 0.0}, {1.0, 0.0, 0.0}, {0.0, -1.0, 0.0}, {0.0, 1.0, 0.0}, {0.0, 0.0, -1.0}, {0.0, 0.0, 1.0}], do: view({x, y, z}, back, :math.pi() / 2, reach, size)
+    end
+    {:lamp, for(v <- [x, y, z, 1 / (reach * reach), r, g, b, edge, u, v, w, soft], into: <<>>, do: <<v::float-little-32>>), size, views}
   end
   defp thing!({:sky, colors}) when is_tuple(colors), do: thing!({:sky, colors, []})
   defp thing!({:sky, {above, below}, opts}) do
@@ -448,9 +501,25 @@ defmodule Vole.World do
     {to && to * 1.0, size}
   end
   defp shadow!(other), do: bad("shadow: of a sun is false, or options such as [to: 50, size: 1024], and not #{inspect(other, limit: 5, printable_limit: 40)}")
+  defp lamp_shadow!(false), do: nil
+  defp lamp_shadow!(true), do: 512
+  defp lamp_shadow!(opts) when is_list(opts) do
+    size = Options.check!(opts, size: 512)[:size]
+    is_integer(size) and size in 128..4096 || bad("size: of shadow: of a lamp is a whole number from 128 to 4096, and not #{inspect(size, limit: 5)}")
+    size
+  end
+  defp lamp_shadow!(other), do: bad("shadow: of a lamp is true, false, or options such as [size: 1024], and not #{inspect(other, limit: 5, printable_limit: 40)}")
+  # What a lamp at `eye` sees against `back`. The image shows a bit more than `angle`, for what the shader looks at beside a place. As for the camera, the depth is 1 near the lamp and 0 at `reach`.
+  # `near` can be so small, because a float has the same small steps at each distance then. A lamp with a long reach keeps the shadows of what is a tenth of a millimeter from it.
+  defp view({x, y, z} = eye, back, angle, reach, size) do
+    {{right, up}, near, wide} = {axes(back), 1.0e-6 * min(reach, 100.0), :math.tan(angle / 2)}
+    %Shaders.Head{right: right, scale: (size - 16) / size / wide, up: up, bits: 0, back: back, eye: eye, lens: {near / (reach - near), near * reach / (reach - near), -1.0, 0.0}, toward: back, sun: {0.0, 0.0, 0.0}, high: {0.0, 0.0, 0.0}, low: {0.0, 0.0, 0.0}, now: {0, 0},
+      shadow: {2 * wide / (size - 16), 1.0e-6 * Enum.max([abs(x), abs(y), abs(z)])}, image: 0, sampler: 0}
+  end
   # `places` is nil for one model at one place.
   defp thing!(model, opts, places) do
-    o = Options.check!(opts, at: {0, 0, 0}, turn: 0, scale: 1, matrix: nil, play: nil)
+    o = Options.check!(opts, at: {0, 0, 0}, turn: 0, scale: 1, matrix: nil, play: nil, lights: false)
+    places == nil or o[:lights] in [nil, false] || bad("lights: is for {:model, model}, and not for {:many, model, places}. Put the lamps of model.lights in the list by hand")
     {x, y, z} = point!(o[:at], "at:")
     s = number!(o[:scale], "scale:")
     {a, b, c, d, e, f, g, h, i} = turn!(o[:turn])
@@ -523,7 +592,7 @@ defmodule Vole.World do
 
   # `order` has the numbers of the clear parts, from far to near, `room` is the buffer of what moves, and `images` are those of the shadows. All passes read the same moved corners.
   # A part that is not clear is one draw for all things of its set. A clear one is a draw for each thing `t`, because the order is over all sets.
-  defp passes!(%{sets: sets, groups: groups, fields: fields, first: rows}, order, o, room, images) do
+  defp passes!(%{sets: sets, groups: groups, fields: fields, first: rows, size: size}, order, o, room, images) do
     moved = for group <- groups, {first, t} <- group.sets, into: %{}, do: {first, {group, t}}
     draws = fn {set, part, k}, t, n, view ->
       moved = with({group, first} <- moved[set.first], do: {group, first + t})
@@ -531,12 +600,15 @@ defmodule Vole.World do
     end
     {clear, others} = for(set <- sets, {part, k} <- Enum.with_index(set.model.parts), do: {set, part, k}) |> Enum.split_with(fn {_, part, _} -> part.material.alpha == :blend end)
     clear = for {set, _, k} = one <- clear, t <- 0..(set.count - 1), into: %{}, do: {number(set, t, k), {one, t}}
-    [seen | shadows] = for view <- 0..length(images || []), do: Enum.flat_map(others, fn {set, _, _} = one -> draws.(one, 0, set.count, view) end)
+    [seen | shadows] = for view <- 0..length(images), do: Enum.flat_map(others, fn {set, _, _} = one -> draws.(one, 0, set.count, view) end)
     seen = seen ++ Enum.flat_map(order, &with({one, t} <- clear[&1], do: draws.(one, t, 1, 0)))
     Enum.flat_map(groups, &move(&1, room)) ++ Enum.flat_map(fields, &cull(&1, room, images)) ++
-      for({draws, image} <- Enum.zip(shadows, images || []), do: {:render, draws, to: [], depth: image, name: "world shadow"}) ++
-      [{:render, seen, depth: true, clear_depth: 0.0, samples: o[:samples], clear: Drawing.color(o[:back]), reads: images || [], name: "world"}]
+      for({{draws, image}, i} <- shadows |> Enum.zip(images) |> Enum.with_index(), do: thrown(draws, image, size != nil and i < 4)) ++
+      [{:render, seen, depth: true, clear_depth: 0.0, samples: o[:samples], clear: Drawing.color(o[:back]), reads: images, name: "world"}]
   end
+  # The depth is 0 near the sun, and 1 near a lamp.
+  defp thrown(draws, image, true), do: {:render, draws, to: [], depth: image, name: "world shadow"}
+  defp thrown(draws, image, false), do: {:render, for({:draw, vertex, fragment, o} <- draws, do: {:draw, vertex, fragment, [depth: :greater] ++ o}), to: [], depth: image, clear_depth: 0.0, name: "world lamp shadow"}
 
   # The two passes of the things of one model: the poses, and the corners of each part that has joints or targets.
   defp move(%{model: %{buffer: buffer, move: move} = model, count: n, first: first, stride: stride} = group, room) do
@@ -556,13 +628,13 @@ defmodule Vole.World do
       end
   end
 
-  # The passes that find the places in view of the camera, and in each view of the sun.
+  # The passes that find the places in view of the camera, and in each view of the sun and the lamps.
   defp cull(_, nil, _), do: []
   defp cull(f, room, images) do
     parts = length(f.model.parts)
     groups = {div(f.room + 256 * 64 - 1, 256 * 64), parts, 1}
     for {{commands, blocks, list}, view} <- Enum.with_index(f.views), {shader, groups, name} <- [{CullShaders.see(), groups, "world see"}, {CullShaders.sum(), {parts, 1, 1}, "world sum"}, {CullShaders.list(), groups, "world list"}] do
-      size = if(view == 0, do: :size, else: with(%{size: size} <- Desk.object(hd(images)), do: size))
+      size = if(view == 0, do: :size, else: Desk.object(Enum.at(images, view - 1)).size)
       push = %CullShaders.See{places: f.buffer, rows: :live, words: :live, head: :live, out: room, size: size, view: view, at: f.at, room: f.room, commands: commands, blocks: blocks, list: list}
       {:compute, shader, groups: groups, push: push, writes: [room], name: name}
     end
@@ -605,7 +677,7 @@ defmodule Vole.World do
     cull = if(mirrored or material.double_sided, do: :none, else: :back)
     corner = shaders.corner()
     case material do
-      # In a view of the sun, both sides of a surface throw a shadow.
+      # In a view of the sun or a lamp, both sides of a surface throw a shadow.
       %{alpha: :mask} when view > 0 -> [draw.(shaders.cast_holes(), Shaders.holes(), push, [])]
       _ when view > 0 -> [draw.(shaders.cast(), nil, push, [])]
       %{alpha: :blend, double_sided: true} -> for sides <- [2, 0], do: draw.(corner, Shaders.paint_clear(), %{push | sides: sides}, blend: :alpha, depth: {:greater, :read}, cull: if(sides == 0 and not mirrored, do: :back, else: :none))
@@ -622,20 +694,20 @@ defmodule Vole.World do
   end
   defp bit(yes), do: if(yes, do: 1, else: 0)
 
-  # `{order, heads}`. The middle that is the least far along `back` is the farthest one, and those with the same distance stay as in the list. The first head is the camera, and those after it are the views of the sun.
+  # `{order, heads}`. The middle that is the least far along `back` is the farthest one, and those with the same distance stay as in the list. The first head is the camera, and those after it are the views of the sun, then of the lamps.
   defp heads!(world, o, window) do
     o[:tone] in [:neutral, :none] || bad("tone: is :neutral or :none, and not #{inspect(o[:tone], limit: 5)}")
     {toward, sun} = world.sun
     {from, camera} = Map.pop!(camera!(o[:camera], world), :from)
     order = world.clear |> Enum.sort_by(fn {_, middle} -> dot(camera.back, middle) end) |> Enum.map(&elem(&1, 0))
     {shadow, views} = views(world, camera, from, toward, window)
-    {{high, low}, {lit, first}} = {world.sky, world.lamps}
-    head = Map.merge(camera, %{bits: bit(o[:tone] == :neutral) + 2 * lit + 256 * first, toward: toward, sun: sun, high: high, low: low, now: if(world.groups == [], do: {0, 0}, else: now()), shadow: shadow, image: 0, sampler: 0})
-    {order, [struct!(Shaders.Head, head) | views]}
+    {high, low} = world.sky
+    head = Map.merge(camera, %{bits: bit(o[:tone] == :neutral) + world.lamps, toward: toward, sun: sun, high: high, low: low, now: if(world.groups == [], do: {0, 0}, else: now()), shadow: shadow, image: 0, sampler: 0})
+    {order, [struct!(Shaders.Head, head) | views ++ world.views]}
   end
   defp live(world, [camera | views], images) do
-    sampler = if(images, do: Card.sampler(compare: :less_equal).slot)
-    views = for {view, image} <- Enum.zip(views, images || []), into: <<>>, do: Shader.pack(%{view | image: image.slot, sampler: sampler})
+    # In a view of a lamp, the compare says what is blocked and not what is lit, because there 1 is near.
+    views = for {view, image} <- Enum.zip(views, images), into: <<>>, do: Shader.pack(%{view | image: image.slot, sampler: Card.sampler(compare: if(elem(view.lens, 0) < 0, do: :less_equal, else: :less)).slot})
     Shader.pack(camera) <> views <> world.rows
   end
 

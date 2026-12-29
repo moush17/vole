@@ -166,7 +166,7 @@ defmodule LampTest do
       {[{:lamp, {0, 1, 0}, angle: 1}], ~r/needs toward:/},
       {[{:lamp, {0, 1, 0}, toward: {0, 0, 0}}], ~r/has a length/},
       {[{:lamp, {0, 1, 0}, toward: {0, 0, 1}, angle: 7}], ~r/from 0.001 to 2 pi, and not 7/},
-      {[{:lamp, {0, 1, 0}, shadow: true}], ~r/unknown keys \[:shadow\]/},
+      {[{:lamp, {0, 1, 0}, bright: true}], ~r/unknown keys \[:bright\]/},
       {[{:sky, {"000000"}}], ~r/a sky are \{above, below\}/},
       {[{:sky, {"000000", "red"}}], ~r/not a color/},
       {[{:sky, {"000000", "000000"}, light: "1"}], ~r/light: of a sky/}

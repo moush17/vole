@@ -252,6 +252,7 @@ defmodule Vole.WrongTest do
       {Vole.World, :show, [[{:model, Vole.Model.load!(model), at: {1, 1, 1}, turn: {{0, 1, 0}, 0.5}, scale: 2, matrix: {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 3, 3, 3, 1}}], []]},
       {Vole.World, :show, [[{:model, Vole.Model.load!(model)}, {:sun, {1, -1, 0}, light: 1.0, color: "ffffff", shadow: [to: 50, size: 256]}], [camera: %Vole.Orbit{}]]},
       {Vole.World, :show, [[{:model, Vole.Model.load!(model)}, {:lamp, {1, 1, 0}}, {:lamp, {1, 2, 0}, light: 1.0, color: "ffffff", reach: 5, toward: {0, -1, 0}, angle: 0.8}, {:sky, {"1a2238", "0c0a08"}}], []]},
+      {Vole.World, :show, [[{:model, Vole.Model.load!(model)}, {:lamp, {1, 1, 0}, shadow: true}, {:lamp, {1, 2, 0}, toward: {0, -1, 0}, shadow: [size: 128]}], [camera: %Vole.Orbit{}]]},
       {Vole.World, :passes, [[{:model, Vole.Model.load!(model)}, {:sky, {"1a2238", "0c0a08"}, light: 2}], [camera: %Vole.Orbit{}]]},
       {Vole.World, :show, [[{:model, Vole.Model.load!(plays), play: [{"Run", 0.5, start: 5, speed: 2}, {"Run", 0.5, at: 1}]}], []]},
       {Vole.World, :show, [[{:many, Vole.Model.load!(plays), [{0, 1, 2}, {0, 1, 2, 0.5, 2}], at: {1, 1, 1}, turn: 0.5, scale: 2, play: "Run"}], []]},

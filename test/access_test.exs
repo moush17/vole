@@ -317,6 +317,8 @@ defmodule Vole.AccessTest do
 
   # `:main` has the handle 7. The events come to this process, as `Vole` gets them.
   defp start(on \\ true) do
+    # The Vole of the test before can still be on its way out.
+    Vole.TestSetup.no_demo()
     Process.register(self(), :access_test)
     :ets.new(Vole, [:named_table, :public])
     :ets.insert(Vole, {:window, 7})
