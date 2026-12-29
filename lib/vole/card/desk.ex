@@ -26,17 +26,31 @@ defmodule Vole.Card.Desk do
   @formats %{rgba8: {:VK_FORMAT_R8G8B8A8_UNORM, 4}, srgba8: {:VK_FORMAT_R8G8B8A8_SRGB, 4}, bgra8: {:VK_FORMAT_B8G8R8A8_UNORM, 4}, r8: {:VK_FORMAT_R8_UNORM, 1}, rg8: {:VK_FORMAT_R8G8_UNORM, 2},
              r16f: {:VK_FORMAT_R16_SFLOAT, 2}, rg16f: {:VK_FORMAT_R16G16_SFLOAT, 4}, rgba16f: {:VK_FORMAT_R16G16B16A16_SFLOAT, 8}, r32f: {:VK_FORMAT_R32_SFLOAT, 4},
              rgba32f: {:VK_FORMAT_R32G32B32A32_SFLOAT, 16}, depth: {:VK_FORMAT_D32_SFLOAT, 4}}
+  # The formats that only a KTX2 file gives, with the bytes of a block of 4 x 4 pixels. The card only reads them.
+  @blocks %{bc1_rgb: {:VK_FORMAT_BC1_RGB_UNORM_BLOCK, 8}, bc1_rgb_srgb: {:VK_FORMAT_BC1_RGB_SRGB_BLOCK, 8}, bc1_rgba: {:VK_FORMAT_BC1_RGBA_UNORM_BLOCK, 8}, bc1_rgba_srgb: {:VK_FORMAT_BC1_RGBA_SRGB_BLOCK, 8},
+            bc2: {:VK_FORMAT_BC2_UNORM_BLOCK, 16}, bc2_srgb: {:VK_FORMAT_BC2_SRGB_BLOCK, 16}, bc3: {:VK_FORMAT_BC3_UNORM_BLOCK, 16}, bc3_srgb: {:VK_FORMAT_BC3_SRGB_BLOCK, 16},
+            bc4: {:VK_FORMAT_BC4_UNORM_BLOCK, 8}, bc4_signed: {:VK_FORMAT_BC4_SNORM_BLOCK, 8}, bc5: {:VK_FORMAT_BC5_UNORM_BLOCK, 16}, bc5_signed: {:VK_FORMAT_BC5_SNORM_BLOCK, 16},
+            bc6h: {:VK_FORMAT_BC6H_UFLOAT_BLOCK, 16}, bc6h_signed: {:VK_FORMAT_BC6H_SFLOAT_BLOCK, 16}, bc7: {:VK_FORMAT_BC7_UNORM_BLOCK, 16}, bc7_srgb: {:VK_FORMAT_BC7_SRGB_BLOCK, 16}}
+  # Those that a KTX2 file can have.
+  @stored @formats |> Map.delete(:depth) |> Map.merge(@blocks)
 
   defstruct memory: %Memory{}, set: nil, layout: nil, set_layout: nil, set_pool: nil, lists: nil, cache: nil, cached: 0, pipes: %{}, slots: [], slot: 0, samplers: %{}, own: %{}, inner: %{}, uses: %{}, gone: MapSet.new(),
             orders: %{}, owners: %{}, jobs: %{}, waiting: :queue.new(), running: 0, making: 0, closing: false, after: [], failed: %{}, most: 0, colors: 0, room: 0, samples: 1
 
   def formats, do: @formats
+  def stored, do: @stored
+  def blocks?(f), do: is_map_key(@blocks, f)
+  @doc "Does the card read the BC formats? Before Vole is open, the answer is yes."
+  def blocks?, do: :ets.whereis(Vole) == :undefined or :ets.lookup_element(Vole, :blocks, 2, true)
+  @doc "The bytes of so many pixels. At an edge, a block counts as a whole one."
+  def bytes(f, w, h) when is_map_key(@blocks, f), do: div(w + 3, 4) * div(h + 3, 4) * elem(@blocks[f], 1)
+  def bytes(f, w, h), do: w * h * elem(@formats[f], 1)
   # With `color:`, the passes to the screen draw into an image of half floats, see `Vole.Shown`. Only its last pass draws into :rgb10a2.
   def format(:screen), do: Screen.format(if(Vole.wide?(), do: :rgba16f, else: :bgra8))
   def format(:rgb10a2), do: Screen.format(:rgb10a2)
   # A picture of Vole with half floats, see `Vole.Paint.onto/2`.
   def format(:wide), do: Screen.format(:rgba16f)
-  def format(f), do: elem(@formats[f], 0)
+  def format(f), do: elem(@formats[f] || @blocks[f], 0)
 
   @doc "What Vole knows about a handle. It raises when the object is gone."
   def object(%{id: id} = handle) do
@@ -62,6 +76,7 @@ defmodule Vole.Card.Desk do
   def open(st) do
     s = st.screen
     d = s.device
+    :ets.insert(Vole, {:blocks, s.blocks})
     {nil, [%{properties: %{limits: l}, pNext: [{_, more}]}]} = Vk.vkGetPhysicalDeviceProperties2(s.card, {:one, %{pNext: [VkPhysicalDeviceVulkan13Properties: %{}]}})
     bound = [:VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT, :VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT, :VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT]
     set_layout = ok(Vk.vkCreateDescriptorSetLayout(d, %{flags: :VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT,
@@ -115,17 +130,24 @@ defmodule Vole.Card.Desk do
   defp refill_next(st, [o | rest], changed) do
     # A file can have changed since then, and the handle keeps its size.
     work = fn ->
-      case Vole.Card.load(:ets.lookup_element(Vole, {:source, o.id}, 2), o.format, o[:multiply], o[:profile]) do
-        {w, h, bytes} when o.ask == {w, h} -> bytes
+      case Vole.Card.load(:ets.lookup_element(Vole, {:source, o.id}, 2), o.format, o[:multiply], o[:profile], blocks?(o.format)) do
+        {w, h, bytes} when o.ask == {w, h} and not is_map_key(o, :stored) -> bytes
+        %Vole.Ktx2{size: size, format: format, levels: levels, bytes: bytes} when o.ask == size and o.format == format and o.stored == levels -> bytes
         bytes when o.kind == :buffer and byte_size(bytes) == o.size -> bytes
-        _ -> raise "it has another size now, and it must keep the size that it had at first"
+        _ -> raise "it has another size now, or another format or number of levels, and it must keep those that it had at first"
       end
     end
     filled = fn
       st, {:error, why} when why != :new_card ->
         :logger.error("#{Passes.name(o.handle)} is empty after a new card, because its source failed: #{inspect(why)}")
-        # A part of the bytes can be there.
-        start(st, %{uses: [o.id], how: [], bytes: 0, memory: nil, then: fn st, _ -> refill_next(st, rest, Enum.uniq([o | changed])) end, calls: fn l, _ -> first(l, o.id, true) end})
+        next = fn st, _ -> refill_next(st, rest, Enum.uniq([o | changed])) end
+        # A part of the bytes can be there. Vulkan has no call that clears blocks, so they get zeros as bytes, which are black.
+        if o.kind == :image and blocks?(o.format) do
+          {w, h} = o.size
+          upload(st, o, for(n <- 0..(o.levels - 1), do: :binary.copy(<<0>>, bytes(o.format, side(w, n), side(h, n)))), nil, next)
+        else
+          start(st, %{uses: [o.id], how: [], bytes: 0, memory: nil, then: next, calls: fn l, _ -> first(l, o.id, true) end})
+        end
       st, _ -> refill_next(st, rest, changed)
     end
     beside(st, work, fn
@@ -237,7 +259,7 @@ defmodule Vole.Card.Desk do
   def handle({:read, handle}, from, st) do
     o = object(handle)
     # The size of a `:screen` image counts when the job starts.
-    size = fn -> case row(o.id) do %{kind: :buffer, size: n} -> n; %{size: {w, h}} = o -> pixel_bytes(o) * w * h end end
+    size = fn -> case row(o.id) do %{kind: :buffer, size: n} -> n; %{size: {w, h}, format: f} -> bytes(f, w, h) end end
     calls = fn l, b ->
       case row(o.id) do
         %{kind: :buffer} = o -> [{:vkCmdCopyBuffer, [l, o.vk, b.vk, 1, [%{srcOffset: o.at, dstOffset: b.at, size: o.size}]]}]
@@ -390,9 +412,11 @@ defmodule Vole.Card.Desk do
   end
   defp make(st, %{kind: :image} = o, {w, h} = size) do
     max(w, h) <= st.card.most || Passes.bad("this card takes images of at most #{st.card.most} pixels in each direction, and not #{inspect(size)}")
-    levels = if o.mipmaps, do: length(Integer.digits(max(w, h), 2)), else: 1
-    target = if o.format == :depth, do: :VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, else: :VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
-    usage = [:VK_IMAGE_USAGE_SAMPLED_BIT, :VK_IMAGE_USAGE_TRANSFER_SRC_BIT, :VK_IMAGE_USAGE_TRANSFER_DST_BIT, target] ++ if(o.written, do: [:VK_IMAGE_USAGE_STORAGE_BIT], else: [])
+    st.screen.blocks or not blocks?(o.format) || Passes.bad("this card cannot read the BC formats, and the KTX2 file of this image has #{inspect(o.format)}. Take a PNG, JPEG or WebP file for it")
+    # A file with one level can have the others made here. One with more has as many as its image.
+    levels = cond do o[:stored] not in [nil, 1] -> o.stored; o.mipmaps -> length(Integer.digits(max(w, h), 2)); true -> 1 end
+    target = cond do o.format == :depth -> [:VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT]; blocks?(o.format) -> []; true -> [:VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT] end
+    usage = [:VK_IMAGE_USAGE_SAMPLED_BIT, :VK_IMAGE_USAGE_TRANSFER_SRC_BIT, :VK_IMAGE_USAGE_TRANSFER_DST_BIT] ++ target ++ if(o.written, do: [:VK_IMAGE_USAGE_STORAGE_BIT], else: [])
     {o, st} = image(st, Map.merge(o, %{size: size, levels: levels}), usage, 1)
     put(o)
     into_table(st, 0, o.slot, %{imageView: o.view, imageLayout: @general})
@@ -462,12 +486,13 @@ defmodule Vole.Card.Desk do
     o = if is_integer(id), do: row(id), else: id
     if o.kind == :buffer, do: if(zeros, do: [{:vkCmdFillBuffer, [l, o.vk, o.at, elem(o.place, 3), 0]}], else: []), else: first_image(l, o, zeros)
   end
+  # Blocks cannot be cleared. No frame and no scene reads them before their file comes, see `refill_next/3`.
   defp first_image(l, o, zeros) do
     range = %{range(o) | levelCount: o.levels}
     clear = if o.format == :depth, do: {:vkCmdClearDepthStencilImage, [l, o.vk, @general, %{depth: 0.0}, 1, [range]]}, else: {:vkCmdClearColorImage, [l, o.vk, @general, %{float32: [0.0, 0.0, 0.0, 0.0]}, 1, [range]]}
       [{:vkCmdPipelineBarrier2, [l, %{pImageMemoryBarriers: [%{image: o.vk, subresourceRange: range, oldLayout: :VK_IMAGE_LAYOUT_UNDEFINED, newLayout: @general,
         srcQueueFamilyIndex: :VK_QUEUE_FAMILY_IGNORED, dstQueueFamilyIndex: :VK_QUEUE_FAMILY_IGNORED, srcStageMask: :VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
-        dstStageMask: :VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, dstAccessMask: [:VK_ACCESS_2_MEMORY_READ_BIT, :VK_ACCESS_2_MEMORY_WRITE_BIT]}]}]} | if(zeros, do: [clear], else: [])]
+        dstStageMask: :VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, dstAccessMask: [:VK_ACCESS_2_MEMORY_READ_BIT, :VK_ACCESS_2_MEMORY_WRITE_BIT]}]}]} | if(zeros and not blocks?(o.format), do: [clear], else: [])]
   end
   # The same for many images, and the card is done with it after this call.
   defp ready(st, []), do: st
@@ -475,8 +500,8 @@ defmodule Vole.Card.Desk do
   defp range(o), do: %{aspectMask: aspect(o), levelCount: 1, layerCount: 1}
   defp aspect(%{format: :depth}), do: :VK_IMAGE_ASPECT_DEPTH_BIT
   defp aspect(_), do: :VK_IMAGE_ASPECT_COLOR_BIT
-  defp region(o, at, {x, y, w, h}), do: %{bufferOffset: at, imageSubresource: %{aspectMask: aspect(o), layerCount: 1}, imageOffset: %{x: x, y: y}, imageExtent: %{width: w, height: h, depth: 1}}
-  defp pixel_bytes(o), do: elem(@formats[o.format], 1)
+  defp region(o, at, {x, y, w, h}, level \\ 0), do: %{bufferOffset: at, imageSubresource: %{aspectMask: aspect(o), mipLevel: level, layerCount: 1}, imageOffset: %{x: x, y: y}, imageExtent: %{width: w, height: h, depth: 1}}
+  defp side(n, level), do: max(Bitwise.bsr(n, level), 1)
   defp whole(%{kind: :buffer}), do: 0
   defp whole(%{size: {w, h}}), do: {0, 0, w, h}
 
@@ -581,8 +606,10 @@ defmodule Vole.Card.Desk do
 
   # Bytes for an object, in parts. `then.(st, result)` runs after the last one.
   # `before` gives the calls before the first part, and `how` is what `clashes/2` takes.
+  # A list of bytes has all levels of an image, and `place` does not count.
   defp upload(st, o, bytes, place, then, before \\ fn _ -> [] end, how \\ []) do
     parts = parts(o, bytes, place)
+    smaller = o[:mipmaps] == true and is_binary(bytes)
     last = length(parts) - 1
     # The caller hears of a part that failed, also when the last one is good.
     id = make_ref()
@@ -596,18 +623,30 @@ defmodule Vole.Card.Desk do
         [if(i == 0, do: before.(l), else: []),
          if(o.kind == :buffer, do: {:vkCmdCopyBuffer, [l, b.vk, row(o).vk, 1, [%{srcOffset: b.at, dstOffset: row(o).at + at, size: byte_size(bytes)}]]},
           # A `:screen` image can be smaller by now.
-          else: if(inside?(at, row(o).size), do: {:vkCmdCopyBufferToImage, [l, b.vk, row(o).vk, @general, 1, [region(o, b.at, at)]]}, else: [])),
-         if(i == last and o[:mipmaps], do: [everything(l) | Passes.mipmaps(l, row(o))], else: [])]
+          else: case for({from, level, place} <- at, level > 0 or inside?(place, row(o).size), do: region(o, b.at + from, place, level)) do
+            [] -> []
+            all -> {:vkCmdCopyBufferToImage, [l, b.vk, row(o).vk, @general, length(all), all]}
+          end),
+         if(i == last and smaller, do: [everything(l) | Passes.mipmaps(l, row(o))], else: [])]
       end})
     end
   end
   defp inside?({x, y, w, h}, {width, height}), do: x + w <= width and y + h <= height
   defp parts(%{kind: :buffer}, bytes, at), do: for(i <- 0..max(div(byte_size(bytes) - 1, @part), 0), do: {binary_part(bytes, i * @part, min(@part, byte_size(bytes) - i * @part)), at + i * @part})
-  # Whole rows of an image.
-  defp parts(o, bytes, {x, y, w, h}) do
-    row = w * pixel_bytes(o)
-    rows = max(div(@part, row), 1)
-    for i <- 0..div(h - 1, rows), n = min(rows, h - i * rows), do: {binary_part(bytes, i * rows * row, n * row), {x, y + i * rows, w, n}}
+  # Whole rows of an image, or of its blocks: `{bytes, [{from, level, place}]}`. Small levels share a part. Each piece has whole pixels or blocks, so the next one begins where Vulkan wants it.
+  defp parts(o, bytes, place) do
+    levels = if is_list(bytes), do: (with {w, h} <- row(o).size, do: for({b, n} <- Enum.with_index(bytes), do: {b, n, {0, 0, side(w, n), side(h, n)}})), else: [{bytes, 0, place}]
+    high = if blocks?(o.format), do: 4, else: 1
+    pieces = for {bytes, level, {x, y, w, h}} <- levels, row = bytes(o.format, w, high), rows = max(div(@part, row), 1), i <- 0..div(h - 1, rows * high) do
+      n = min(rows * high, h - i * rows * high)
+      {binary_part(bytes, i * rows * row, bytes(o.format, w, n)), level, {x, y + i * rows * high, w, n}}
+    end
+    pieces |> Enum.chunk_while({[], 0}, fn {b, _, _} = piece, {all, size} ->
+      if all == [] or size + byte_size(b) <= @part, do: {:cont, {[piece | all], size + byte_size(b)}}, else: {:cont, Enum.reverse(all), {[piece], byte_size(b)}}
+    end, fn {all, _} -> {:cont, Enum.reverse(all), nil} end) |> Enum.map(fn
+      [{bytes, level, place}] -> {bytes, [{0, level, place}]}
+      all -> {places, _} = Enum.map_reduce(all, 0, fn {b, level, place}, from -> {{from, level, place}, from + byte_size(b)} end); {IO.iodata_to_binary(for({b, _, _} <- all, do: b)), places}
+    end)
   end
 
   @doc false

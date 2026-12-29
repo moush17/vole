@@ -3,6 +3,7 @@
 `mix test` in a clone of this repository runs the tests that need no window, on Windows and on Linux. What a PC lacks is skipped.
 `test/wayland_test.exs` tests the window of Linux with a made-up compositor, so it needs no screen.
 `test/dbus_test.exs` tests the theme of Linux on a bus of its own, when the program `dbus-daemon` is there. No test touches the settings or the bus of your desktop.
+`test/world_look_test.exs` compares 3D pictures with those of three.js in `test/images/look/`. Its first lines say how they were made, and `registry/README.md` has the licenses.
 `test/clipboard.ps1` tests the clipboard of Windows in a window station of its own, so your clipboard stays as it is. These variables turn on more:
 
 - `VOLE_SCREEN=0,0,1920,1080`: the place of a screen, for the tests that open windows.

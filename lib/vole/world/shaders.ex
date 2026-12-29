@@ -1,16 +1,17 @@
 defmodule Vole.World.Shaders do
   @moduledoc false
-  # The light of `Vole.World`: the metal and roughness model of glTF 2.0 with its five textures, one sun, and a sky with two colors for all that the sun does not reach.
+  # The light of `Vole.World`: the metal and roughness model of glTF 2.0 with its five textures, one sun, lamps, and a sky with two colors for all that these do not reach.
   # A normal in a file can be 0 or no number, and a matrix can be flat. So each direction goes through `way/2`, which has another one ready.
   use Vole.Shader
 
   @none 0xFFFFFFFF
   # `right`, `up` and `back` are the axes of the camera. `lens` makes the depth and the divisor from the distance: `z * x + y` and `z * z + w`. `toward` goes to the sun.
   # `now` is `Vole.now/0` with 64 bits, the low ones first, for `Vole.World.MoveShaders`.
+  # `bits` has 1 for the soft curve of bright light, then the count of the lamps in 7 bits, and the first row of these in `live:` in all others.
   # The shadows end at the distance `shadow.x` and get weaker before it by `shadow.y` for each meter. Both are 0 without shadows.
   # With shadows, four views of the sun stand after the one of the camera, from near to far. They are flat, `back` goes to the sun, and `image` with `sampler` has the depth of what they see: 0 is near the sun.
   # There `shadow.x` is the size of a pixel in meters, and `shadow.y` a small step to the sun.
-  defgpustruct Head, right: vec3, scale: f32, up: vec3, neutral: u32, back: vec3, eye: vec3, lens: vec4, toward: vec3, sun: vec3, high: vec3, low: vec3, now: uvec2, shadow: vec2, image: texture2d, sampler: sampler
+  defgpustruct Head, right: vec3, scale: f32, up: vec3, bits: u32, back: vec3, eye: vec3, lens: vec4, toward: vec3, sun: vec3, high: vec3, low: vec3, now: uvec2, shadow: vec2, image: texture2d, sampler: sampler
   # `set` is 0 or 1 for `uv0` or `uv1`, and `@none` when the material has no such texture.
   defgpustruct Texture, image: texture2d, sampler: sampler, set: u32
   # `floats` and `words` are the buffer of the model, `head` the values of `live:`. `rows` has the matrix of the part from `row` on, in `live:` or in a pose.
@@ -130,8 +131,8 @@ defmodule Vole.World.Shaders do
     metal = texel(p, 1, p.metal_map, at.uvs)
     shade = 1 + p.shade * (texel(p, 3, p.shade_map, at.uvs).x - 1)
     from_sun = if h.shadow.y > 0 and dot(n, h.toward) > 0, do: reached(at, p, slope, side), else: 1.0
-    light = lit(n, v, base, p.metallic * metal.z, p.roughness * metal.y, shade, from_sun, h) + p.emissive * texel(p, 4, p.glow_map, at.uvs).xyz
-    curve(if(h.neutral == 1, do: neutral(light), else: light))
+    light = lit(n, v, base, p.metallic * metal.z, p.roughness * metal.y, shade, from_sun, h, at.q, p.many.live) + p.emissive * texel(p, 4, p.glow_map, at.uvs).xyz
+    curve(if((h.bits &&& 1) == 1, do: neutral(light), else: light))
   end
 
   # The part of the sun that reaches a place, from 0 to 1. The first view that has the place counts, and near its edge it goes softly over to the next one.
@@ -183,29 +184,61 @@ defmodule Vole.World.Shaders do
     vec4(way(t - n * dot(n, t), vec3(0)), turned * side)
   end
 
-  @doc "The light from a place with the normal `n` to `v`. `shade` is the part of the sky that reaches it, and `from_sun` that of the sun."
-  defgpu lit(n :: vec3, v :: vec3, base :: vec3, metallic :: f32, roughness :: f32, shade :: f32, from_sun :: f32, h :: Head) do
+  @doc "The light from a place with the normal `n` to `v`. `shade` is the part of the sky that reaches it, and `from_sun` that of the sun. `q` is the place from the eye, and `live` has the lamps."
+  defgpu lit(n :: vec3, v :: vec3, base :: vec3, metallic :: f32, roughness :: f32, shade :: f32, from_sun :: f32, h :: Head, q :: vec3, live :: address(vec4)) do
     # With 0 the sun is a point that no pixel meets, and the formula divides by 0.
     a = max(roughness ** 2, 0.002)
     away = way(mix(reflect(-v, n), n, a), n)
-    from_sky = shade * base * mix(sky(h, n), sky(h, away), metallic)
-    if dot(n, h.toward) > 0 do
-      from_sky + sun(n, v, h.toward, base, metallic, a * a) * dot(n, h.toward) * h.sun * from_sun
+    y = saturate(dot(n, v))
+    e = thrown(a, y)
+    b = edge(a, y) * e
+    # A surface that is no metal has a clear layer on it. What the layer throws back does not reach the color under it.
+    clear = again(vec3(0.04), e, b)
+    from_sky = shade * mix(base * sky(h, n) * (1 - clear) + clear * sky(h, away), again(base, e, b) * sky(h, away), metallic)
+    light = if dot(n, h.toward) > 0 do
+      from_sky + sun(n, v, h.toward, base, metallic, a * a, 1 / e - 1) * dot(n, h.toward) * h.sun * from_sun
     else
       from_sky
+    end
+    # A lamp has three rows: its place with 1 / reach^2, its light with the edge of the cone, and the direction of the cone with how soft the edge is.
+    for i <- 0..(i32(h.bits >>> 1 &&& 127) - 1), reduce: light do
+      light ->
+        row = (h.bits >>> 8) + 3 * u32(i)
+        to = live[row].xyz - h.eye - q
+        far = dot(to, to) * live[row].w
+        if far < 1 and dot(n, to) > 0 do
+          {l, color, cone} = {way(to, vec3(0)), live[row + 1], live[row + 2]}
+          nl = dot(n, l)
+          part = saturate((color.w - dot(l + cone.xyz, l + cone.xyz)) * cone.w)
+          # KHR_lights_punctual. The formula of the sun divides by numbers near 0 where `nl` is, and a lamp can touch the surface.
+          if part > 0 and nl > 1.0e-6, do: light + sun(n, v, l, base, metallic, a * a, 1 / e - 1) * nl * color.xyz * (part ** 2 * (1 - far ** 2) / max(dot(to, to), 1.0e-8)), else: light
+        else
+          light
+        end
     end
   end
   defgpup sky(h :: Head, way :: vec3), do: mix(h.low, h.high, way.y * 0.5 + 0.5)
 
-  # Appendix B of glTF 2.0. `a2` is the roughness to the power of 4. `dot(s, s)` is 1 - NH^2, and it stays exact near 0.
-  defgpup sun(n :: vec3, v :: vec3, l :: vec3, base :: vec3, metallic :: f32, a2 :: f32) do
+  # The part of an even light that facets which reflect all of it throw to the viewer at the first hit, from 0.31 to 1, and in `edge` the part of that which comes from (1 - VH)^5.
+  # Both are fits to the sum over all directions, with an error of at most 0.03 for `y` = NV from 0.05 to 1. `a` is the roughness to the power of 2, from 0.002 on, so no divisor comes near 0.
+  defgpup thrown(a :: f32, y :: f32) do
+    t = y / a
+    s = t - y
+    1 - t / (0.32 + 4.05 * (1 - a) ** 2 + 1.13 * t + 1.27 * s + 1.9 * s ** 3)
+  end
+  defgpup edge(a :: f32, y :: f32), do: (1 - y) ** (5 / (1 + 6.9 * a)) / (1 + 8.4 * a + 42 * a * a)
+  # The part of an even light that comes back from facets with the color `f0`, after one hit and after more. The mean of F over all directions is f0 + (1 - f0) / 21, and each further hit takes it again.
+  defgpup again(f0 :: vec3, e :: f32, b :: f32), do: (f0 * (e - b) + b) / (1 - (1 - e) * (f0 * 20 + 1) / 21)
+
+  # Appendix B of glTF 2.0, and `more` is the light of further hits for each one of the first. `a2` is the roughness to the power of 4. `dot(s, s)` is 1 - NH^2, and it stays exact near 0.
+  defgpup sun(n :: vec3, v :: vec3, l :: vec3, base :: vec3, metallic :: f32, a2 :: f32, more :: f32) do
     h = way(l + v, n)
     s = cross(n, h)
     {nl, nv, nh} = {dot(n, l), max(dot(n, v), 0), dot(n, h)}
     d = a2 / (pi() * (dot(s, s) + a2 * nh ** 2) ** 2)
     g = 0.5 / (nv * sqrt(a2 + (1 - a2) * nl ** 2) + nl * sqrt(a2 + (1 - a2) * nv ** 2))
     f = (1 - saturate(dot(v, h))) ** 5
-    mix(mix(base / pi(), vec3(d * g), 0.04 + 0.96 * f), d * g * mix(base, vec3(1), f), metallic)
+    mix(mix(base / pi(), vec3(d * g * (1 + 0.04 * more)), 0.04 + 0.96 * f), d * g * mix(base, vec3(1), f) * (1 + base * more), metallic)
   end
 
   # Khronos PBR Neutral: colors under 0.76 stay nearly as they are, and brighter ones go softly to white.

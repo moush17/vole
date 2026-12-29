@@ -47,8 +47,8 @@ defmodule Vole.Screen do
 
   # `id` names the device. A new device has another one, and the numbers of Vulkan can come again.
   # `extras` are the optional extensions that are on, and `queues` is 1 or 2. With 1, `uploads` is the same queue as `queue`.
-  # `anisotropy` is true when the samplers can have it.
-  defstruct [:id, :own, :instance, :card, :device, :extras, :anisotropy, :queues, :queue, :uploads, :messenger, :memory, :ns_per_tick]
+  # `anisotropy` is true when the samplers can have it, and `blocks` when the card reads the BC formats.
+  defstruct [:id, :own, :instance, :card, :device, :extras, :anisotropy, :blocks, :queues, :queue, :uploads, :messenger, :memory, :ns_per_tick]
 
   def format, do: @format
   @doc false
@@ -240,12 +240,13 @@ defmodule Vole.Screen do
     end
     extras = Enum.reduce(@optional, [], fn {e, features, needs}, on -> if e in c.extensions and needs -- on == [] and missing(c, features) == [], do: [e | on], else: on end)
     {core, structs} = Keyword.pop!(wanted ++ for({e, features, _} <- @optional, e in extras, f <- features, do: f), :core)
-    # A core feature that not each card has.
+    # Core features that not each card has.
     soft = c.features[:core].samplerAnisotropy == true and :anisotropy not in without
-    core = Map.put(core, :samplerAnisotropy, soft)
+    blocks = c.features[:core].textureCompressionBC == true and :blocks not in without
+    core = Map.merge(core, %{samplerAnisotropy: soft, textureCompressionBC: blocks})
     # Queue 0 belongs to the frame thread. Uploads use queue 1, so neither one waits for the other. A card with one queue has it for both.
     queues = min(c.queues, 2)
-    %{s | card: c.card, extras: extras, anisotropy: soft, queues: queues, device: ok(Vk.vkCreateDevice(c.card, %{pQueueCreateInfos: [%{queueFamilyIndex: 0, pQueuePriorities: Enum.take([1.0, 0.5], queues)}],
+    %{s | card: c.card, extras: extras, anisotropy: soft, blocks: blocks, queues: queues, device: ok(Vk.vkCreateDevice(c.card, %{pQueueCreateInfos: [%{queueFamilyIndex: 0, pQueuePriorities: Enum.take([1.0, 0.5], queues)}],
       pEnabledFeatures: core, ppEnabledExtensionNames: Enum.uniq(extensions ++ extras), pNext: structs}, nil, :out))}
   end
 
@@ -253,7 +254,7 @@ defmodule Vole.Screen do
   # The card that `open/1` takes, as `{:ok, what it has}` or `{:error, text}`. `wanted` is features as in `Vole.open/1`, `without` its test option, and `extensions` what
   # the card must have.
   def card(instance, wanted \\ @features, without \\ [], extensions \\ @extensions) do
-    unknown = without -- [:second_queue, :anisotropy | @extensions ++ for({e, _, _} <- @optional, do: e)]
+    unknown = without -- [:second_queue, :anisotropy, :blocks | @extensions ++ for({e, _, _} <- @optional, do: e)]
     unknown == [] || raise ArgumentError, "without: does not know #{inspect(unknown)}"
     case Vk.vkEnumeratePhysicalDevices(instance, :out, {:out, 8}) do
       {r, [_, cards]} when r in [:VK_SUCCESS, :VK_INCOMPLETE] -> cards |> Enum.map(&has(&1, wanted, without)) |> choose(wanted, extensions)

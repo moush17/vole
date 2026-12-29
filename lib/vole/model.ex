@@ -1,6 +1,6 @@
 defmodule Vole.Model do
   @moduledoc """
-  A 3D model from a glTF 2.0 file, `.glb` or `.gltf`, on the card.
+  A 3D model from a glTF 2.0 file, `.glb` or `.gltf`, on the card. `new/2` makes one from the numbers of your program, with no file.
 
       helmet = Vole.Model.load!("helmet.glb")
       {{left, down, back}, {right, up, front}} = helmet.box
@@ -25,8 +25,8 @@ defmodule Vole.Model do
   - `targets` of a part: nil, or `%{first: first, count: count, weights: weights}` for its morph targets
   - `move`: nil when nothing in the model can move, or the first words of the tables for clips, joints and targets. `lib/vole/model.ex` has them word by word
 
-  A texture is a PNG, JPEG or WebP file, in the model or beside it. Its sampler counts, but the filter for near counts for far too.
-  These extensions work: `KHR_materials_unlit`, `KHR_materials_emissive_strength`, `KHR_texture_transform`, `KHR_mesh_quantization` and `EXT_texture_webp`.
+  A texture is a PNG, JPEG, WebP or KTX2 file (UASTC or ETC1S of Basis Universal), in the model or beside it. Its sampler counts, but the filter for near counts for far too.
+  These extensions work: `KHR_materials_unlit`, `KHR_materials_emissive_strength`, `KHR_texture_transform`, `KHR_mesh_quantization`, `KHR_texture_basisu` and `EXT_texture_webp`.
   A file that requires another one gives an error with its name. Vole leaves out points and lines. `play:` of `Vole.World` plays the clips.
   """
   # The movement for the shaders. A word is 32 bits, and a number in capitals is a whole one. All words that lead to others are checked, so a shader that keeps to the counts stays in the buffer.
@@ -41,7 +41,8 @@ defmodule Vole.Model do
   #   Turns have the length 1. Those of a spline have a length over 0, but between two keys it can be 0
   # - `skin.first`: 6 words for each of the `sets` (1 or 2) of a corner, then the next corner. Four JOINTS with 16 bits, the first one low, each under `skin.count`. Then four floats. All weights of a corner add up to 1
   # - `targets.first`: 3 words for each target, the first WORDS of what it adds to the places, normals and tangents of the corners, 3 floats each, or 0xFFFFFFFF
-  alias Vole.{Card, Gltf, Options}
+  alias Vole.{Card, Gltf, Ktx2, Mesh, Options}
+  alias Vole.Card.Desk
   defstruct [:buffer, :box, :parts, :move, images: [], clips: %{}]
 
   @doc """
@@ -73,12 +74,30 @@ defmodule Vole.Model do
   end
 
   @doc """
+  Makes a model from a list of parts, for hills, charts and shapes that no file has. A wrong value raises an `ArgumentError`.
+
+      hill = Vole.Model.new([%{places: [{0, 0, 0}, {1, 0, 0}, {0, 1, 0}], faces: [{0, 1, 2}], color: "5a8f3c", roughness: 0.9}])
+
+  - `places:` has `{x, y, z}` for each corner, and `faces:` has `{a, b, c}`, its corners counted from 0 and against the clock as seen from the front. Large ones are faster as a binary: three little-endian floats of 32 bits for a corner, three whole numbers of 32 bits for a face
+  - `normals:` in the form of `places:`. Without them each corner gets the mean of its faces by their size, so a ball is smooth, and a box needs own corners for each side
+  - `colors:` one such as `"ff8800"` for each corner, or a binary of four floats in linear light, red, green, blue and alpha. They multiply `color: "ffffff"`. An alpha under 1 in one of them makes the part clear
+  - `metallic: 0`, `roughness: 1`, `glow: "000000"`, and `both_sides: false`, where `true` shows the back of the faces too
+
+  `owner:` is as in `load/2`. For a new card after a lost one, Vole keeps the bytes in the memory of the program: 24 for each corner, 8 more with `colors:`, and 12 for each face.
+  """
+  def new(parts, opts \\ []) do
+    o = Options.check!(opts, [:owner])
+    {bytes, model} = parts |> Mesh.new() |> Map.pop!(:bytes)
+    struct!(__MODULE__, Map.put(model, :buffer, Card.buffer(bytes, owner: o[:owner])))
+  end
+
+  @doc """
   Gives a model back, its buffer and its images. The memory goes when no frame uses it.
 
       :ok = Vole.Model.free(helmet)
   """
   def free(%__MODULE__{} = model), do: Enum.each([model.buffer | model.images], &Card.free/1)
-  def free(other), do: raise(ArgumentError, "a model is one of Vole.Model.load/2, and not #{inspect(other, limit: 5, printable_limit: 40)}")
+  def free(other), do: raise(ArgumentError, "a model is one of Vole.Model.load/2 or new/2, and not #{inspect(other, limit: 5, printable_limit: 40)}")
 
   defp buffer(path, max, bytes, places, owner) do
     {:ok, made(bytes, fn -> again(path, max, places) end, &Card.buffer(&1, owner: owner))}
@@ -103,7 +122,12 @@ defmodule Vole.Model do
     e -> {:error, Exception.message(e)}
   end
   defp image(one, pixels, owner) do
-    {:ok, made(pixels, fn -> Gltf.pixels(one) end, &Card.image(&1, format: one.format, mipmaps: one.mipmaps, owner: owner))}
+    # A KTX2 file sets its format, and the card makes no smaller copies of blocks. With one level there are none.
+    how = case pixels do
+      %Ktx2{format: f, levels: levels} -> [mipmaps: one.mipmaps and (levels > 1 or not Desk.blocks?(f))]
+      _ -> [format: one.format, mipmaps: one.mipmaps]
+    end
+    {:ok, made(pixels, fn -> Gltf.pixels(one) end, &Card.image(&1, [owner: owner] ++ how))}
   rescue
     # The card has no room, or it takes no image of this size.
     e in [ArgumentError, RuntimeError] -> {:error, "#{one.name} does not go onto the card: #{e.message}"}

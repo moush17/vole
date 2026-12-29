@@ -122,16 +122,17 @@ defmodule PlayTest do
 
   # The joint turns the box 45 degrees, so its edge is in the middle of the picture, and the normals of the two sides are {0.7071, 0, 0.7071} and {-0.7071, 0, 0.7071}.
   # The sun comes along the first one: NL = 1, NV = 0.7071, VH = cos 22.5 = 0.92388, F = 0.04. a2 = 1, so pi D = 1 and V = 0.5 / (NV + NL) = 0.292893.
-  # c = 0.96 base + 0.04 x 0.292893 + base x sky, with the sky {0.15, 0.155, 0.165} of the horizon: 0.566716 -> 198.3, 0.290466 -> 146.7, 0.911716 -> 244.8.
-  # The other side has NL = 0, so the sky alone: 0.075 -> 77.4, 0.03875 -> 55.4, 0.132 -> 101.7.
+  # With NV = 0.7071 the formulas of `lib/vole/world/shaders.ex` say e = 0.368108 and b = 0.003292, so the clear layer gives k = 0.018909 of the sky back, and the specular light of the sun grows by 1 + 0.04 (1 / e - 1) = 1.068664.
+  # c = 0.96 base + 0.04 x 0.292893 x 1.068664 + (0.981091 base + 0.018909) sky, with the sky {0.15, 0.155, 0.165} of the horizon: 0.568938 -> 198.7, 0.293468 -> 147.4, 0.913143 -> 245.0.
+  # The other side has NL = 0, so the sky alone: 0.076418 -> 78.1, 0.040948 -> 57.0, 0.132624 -> 101.9. At rest NV = 1, and it is 77.9, 56.5, 101.8.
   test "a normal turns with its corner" do
     model = Model.load!(arm("turn", one: true))
     picture = picture([{:model, model, play: "Turn"}, {:sun, {-1, 0, -1}}])
-    near(at(picture, 74, 32), {198, 147, 245})
-    near(at(picture, 54, 32), {77, 55, 102})
+    near(at(picture, 74, 32), {199, 147, 245})
+    near(at(picture, 54, 32), {78, 57, 102})
     # At rest, the front of the box looks at the camera, up to 16 pixels from the middle.
     picture = picture([{:model, model}, {:sun, {0, 0, 1}}])
-    near(at(picture, 74, 32), {77, 55, 102})
+    near(at(picture, 74, 32), {78, 57, 102})
     assert at(picture, 82, 32) == {0, 0, 0}
     close()
   end

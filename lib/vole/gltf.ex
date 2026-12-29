@@ -6,14 +6,15 @@ defmodule Vole.Gltf do
   # each one with a function that reads it. The second half plays these functions and puts the blocks one after the other. No name from the file becomes an atom.
   # What the scene does not use is not read, also when it is wrong.
 
-  alias Vole.{Jpeg, Png, Webp}
+  alias Vole.{Jpeg, Ktx2, Png, Webp}
+  alias Vole.Card.Desk
 
   # The process that reads has as many words of memory for the JSON as a part of `max_bytes:`, between 32 MB and 1 GB.
   @words {4 * 1024 * 1024, 128 * 1024 * 1024}
   @most 0xFFFFFFFFFFFF
   @types %{5120 => 1, 5121 => 1, 5122 => 2, 5123 => 2, 5125 => 4, 5126 => 4}
   @kinds %{"SCALAR" => 1, "VEC2" => 2, "VEC3" => 3, "VEC4" => 4, "MAT4" => 16}
-  @extensions ~w(KHR_materials_unlit KHR_materials_emissive_strength KHR_texture_transform KHR_mesh_quantization EXT_texture_webp)
+  @extensions ~w(KHR_materials_unlit KHR_materials_emissive_strength KHR_texture_transform KHR_mesh_quantization KHR_texture_basisu EXT_texture_webp)
   # In this order the numbers of `moves` stand in the buffer, and `Vole.World.Shaders` reads them so.
   @textures [:color, :metallic_roughness, :normal, :occlusion, :emissive]
   # As the most corners of one draw in `Vole.Card.Passes`, but for a whole model: a small file can show one mesh many times.
@@ -66,7 +67,7 @@ defmodule Vole.Gltf do
     end)
     skins = Map.new(skins, fn {i, skin} -> {i, reach(skin, boxes[skin.bind])} end)
     parts = for part <- Enum.reverse(st.parts), do: part |> boxed(boxes, skins) |> Map.delete(:from)
-    box = parts |> Enum.map(& &1.box) |> Enum.reduce(fn {a, b}, {c, d} -> {both(a, c, &min/2), both(b, d, &max/2)} end)
+    box = parts |> Enum.map(& &1.box) |> Enum.reduce(&around/2)
     for corner <- Tuple.to_list(box), v <- Tuple.to_list(corner), do: abs(v) <= 1.0e28 || wrong("is too large")
     {:ok, %{bytes: IO.iodata_to_binary(bytes), box: box, parts: parts, images: images, move: move, clips: Map.new(clips, fn {name, clocks} -> {name, clocks |> Enum.map(&boxes[&1]) |> Enum.max(fn -> 0.0 end)} end)}}
   catch
@@ -263,6 +264,9 @@ defmodule Vole.Gltf do
     {{side.(a, b, c, x, &min/2, &min/2), side.(d, e, f, y, &min/2, &min/2), side.(g, h, i, z, &min/2, &min/2)},
      {side.(a, b, c, x, &max/2, &max/2), side.(d, e, f, y, &max/2, &max/2), side.(g, h, i, z, &max/2, &max/2)}}
   end
+  @doc false
+  # The box around two boxes.
+  def around({a, b}, {c, d}), do: {both(a, c, &min/2), both(b, d, &max/2)}
   defp both({a, b, c}, {d, e, f}, which), do: {which.(a, d), which.(b, e), which.(c, f)}
 
   # --- the parts ---
@@ -385,7 +389,9 @@ defmodule Vole.Gltf do
   # One with no source needs an extension that Vole does not have or that the file does not name, so it is left out.
   defp texture(st, info, kind) do
     t = item(st, "textures", info["index"])
-    source = (extension(st, t, "EXT_texture_webp") || %{})["source"] || t["source"]
+    from = &(extension(st, t, &1) || %{})["source"]
+    # Erlang/OTP 27 cannot unpack Zstandard, which many files of KHR_texture_basisu have. There another source of the same texture goes first.
+    source = if(Code.ensure_loaded?(:zstd), do: from.("KHR_texture_basisu")) || from.("EXT_texture_webp") || t["source"] || from.("KHR_texture_basisu")
     # The transform can name another set of places.
     more = extension(st, info, "KHR_texture_transform") || %{}
     info = if(more["texCoord"] == nil, do: info, else: more)
@@ -419,19 +425,24 @@ defmodule Vole.Gltf do
       # With no size in it, the reader says what is wrong.
       <<255, 0xD8, _::binary>> -> Jpeg.size(file) || {0, 0}
       <<"RIFF", _::32, "WEBP", _::binary>> -> Webp.size(file) || {0, 0}
-      _ -> wrong("has something else than a PNG, JPEG or WebP file in #{name}")
+      <<0xAB, "KTX 20", _::binary>> -> Ktx2.size(file) || {0, 0}
+      _ -> wrong("has something else than a PNG, JPEG, WebP or KTX2 file in #{name}")
     end
-    st = spend(st, if(mipmaps, do: div(16 * w * h, 3), else: 4 * w * h))
+    # A KTX2 file has its smaller copies in it, and they are always used. A new card gets the format of this one.
+    {ktx2, blocks} = {Ktx2.ktx2?(file), Desk.blocks?()}
+    room = Desk.bytes(if(ktx2 and blocks, do: :bc7, else: :rgba8), w, h)
+    st = spend(st, if(mipmaps or ktx2, do: div(4 * room, 3), else: room))
     # The bytes of a file stay in the file, and those of a `data:` address stay in the memory, without the rest of their buffer.
     from = if(is_binary(from), do: {from, at, n}, else: {{:bytes, :binary.copy(file)}, 0, n})
-    {%{key: key, name: "#{name} of the model #{st.path}", from: from, format: if(light, do: :srgba8, else: :rgba8), mipmaps: mipmaps}, st}
+    {%{key: key, name: "#{name} of the model #{st.path}", from: from, format: if(light, do: :srgba8, else: :rgba8), mipmaps: mipmaps, blocks: blocks}, st}
   end
 
-  @doc "The pixels of one of the `images` of `read/3`, as `{width, height, bytes}` with the alpha beside the color. A broken one raises an `ArgumentError` with its name. glTF says that a color profile does not count."
-  def pixels(%{name: name, from: {from, at, n}}) do
+  @doc "The pixels of one of the `images` of `read/3`, as `{width, height, bytes}` with the alpha beside the color. A KTX2 file gives a `Vole.Ktx2`, which has its own format: BC7, or pixels on a card without BC. A broken one raises an `ArgumentError` with its name. glTF says that a color profile does not count."
+  def pixels(%{name: name, from: {from, at, n}} = one) do
     case bytes(from, at, n) do
       <<255, _::binary>> = file -> Jpeg.read(name, file, profile: false)
       <<"RIFF", _::binary>> = file -> Webp.read(name, file, profile: false)
+      <<0xAB, _::binary>> = file -> Ktx2.read(name, file, one.blocks, one.format == :srgba8)
       file -> Png.read(name, file, profile: false)
     end
   catch
@@ -698,8 +709,9 @@ defmodule Vole.Gltf do
   defp laid("", _, old, size, next, done), do: IO.iodata_to_binary([done, binary_part(old, next * size, byte_size(old) - next * size)])
   defp laid(_, _, _, _, _, _), do: wrong("has a sparse list whose indices do not rise")
 
+  @doc false
   # The least and the most of all places. A number that is none, or endless, does not match.
-  defp box(b), do: box(b, @far, @far, @far, -@far, -@far, -@far)
+  def box(b), do: box(b, @far, @far, @far, -@far, -@far, -@far)
   defp box(<<x::float-little-32, y::float-little-32, z::float-little-32, rest::binary>>, a, b, c, d, e, f), do: box(rest, min(a, x), min(b, y), min(c, z), max(d, x), max(e, y), max(f, z))
   defp box("", a, b, c, d, e, f), do: {{a, b, c}, {d, e, f}}
   defp box(_, _, _, _, _, _, _), do: wrong("has a place that is no number")
@@ -709,7 +721,8 @@ defmodule Vole.Gltf do
   defp wide(b, 5121, n), do: under(for(<<i <- b>>, into: <<>>, do: <<i::little-32>>), n)
   defp wide(b, 5123, n), do: under(for(<<i::little-16 <- b>>, into: <<>>, do: <<i::little-32>>), n)
   defp wide(b, 5125, n), do: under(b, n)
-  defp under(b, n), do: if(under?(b, n), do: b, else: wrong("has an index that is over the last of #{n} corners"))
+  @doc false
+  def under(b, n), do: if(under?(b, n), do: b, else: wrong("has an index that is over the last of #{n} corners"))
   defp under?(<<i::little-32, rest::binary>>, n) when i < n, do: under?(rest, n)
   defp under?(rest, _), do: rest == ""
 
@@ -726,8 +739,9 @@ defmodule Vole.Gltf do
   defp fan(<<a::binary-4, b::binary-4, rest::binary>>, first, done), do: fan(<<b::binary, rest::binary>>, first, <<done::binary, a::binary, b::binary, first::binary>>)
   defp fan(_, _, done), do: done
 
+  @doc false
   # Four numbers with 16 bits, where 65535 is 1.0. With no alpha it is 1.
-  defp colors(%{type: type, kind: kind, count: count} = a) do
+  def colors(%{type: type, kind: kind, count: count} = a) do
     b = a.read.()
     b = case type do
       5121 -> for <<v <- b>>, into: <<>>, do: <<v * 257::little-16>>

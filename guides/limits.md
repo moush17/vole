@@ -1,6 +1,6 @@
 # Limits
 
-This is version 0.4. Names and options can still change before 1.0.
+This is version 0.5. Names and options can still change before 1.0.
 
 ## Not tested
 
@@ -36,12 +36,14 @@ This is version 0.4. Names and options can still change before 1.0.
 
 ## 3D
 
-- A world has one sun and a plain sky. It has no lamps and no light from a picture.
+- A world has one sun, at most 64 lamps, and a sky of two colors. It has no light from a picture.
+- Lamps throw no shadows, so their light also goes through walls.
 - Shadows have the pixels of their images. Where two surfaces meet, such as a box on a floor, a thin dark line can show on the lit side. At the foot of a wall with no thickness, a little light comes through. A larger `size:` or a smaller `to:` makes both thinner. Glass throws no shadow. The card draws what throws a shadow up to five times, so a very large model is faster with `shadow: false`.
-- `Vole.Model` reads glTF 2.0 files. It leaves out their cameras and lights, and their points and lines. A file that needs a compressed form (Draco, meshopt, KTX2) gives an error.
+- `Vole.Model` reads glTF 2.0 files. It leaves out their cameras and lights, and their points and lines. A file that needs a compressed form (Draco, meshopt) gives an error.
+- A texture of a model has one filter for near and far. When its file asks for two, Vole takes the one for near.
 - Clear parts stand in order by the middle of their box, so two that go through each other can be in the wrong order. They do not bend what is behind them.
 - All `{:model, model}` with the same model share one draw for each part. Those that a clip moves have draws of their own, and so have mirrors. A clear part is one draw for each thing.
-- A world has at most 21,841 parts, or 21,829 with shadows, counted for each thing. A thing that moves takes the room of four parts more.
+- A world has at most 21,841 parts, or 21,829 with shadows, counted for each thing. A thing that moves takes the room of four parts more, and a lamp that of one.
 - Each part of the model in `{:many, model, places}` is one draw for all places, and it takes the room of two parts. A group takes the room of two parts more. All corners at all places are at most 268,435,456 in a world.
 - Glass of one `{:many, ...}` is drawn in the order of its places, and the whole group stands in the order of clear parts as one. With `play:`, the parts that a clip can move are also drawn out of view.
 - The places in a buffer of `Vole.Card` need `camera:`. With `flat:`, they show up to 1,000 times the height of the view from `to:`.
@@ -49,8 +51,9 @@ This is version 0.4. Names and options can still change before 1.0.
 
 ## Pictures
 
-- Vole reads PNG, JPEG and WebP. It takes the first picture of an animation. A JPEG with CMYK, 12 bits, lossless or arithmetic coding raises, and so does a file with more than 100 million pixels.
-- An image has no compressed format of the card (BC, ASTC, KTX2). `filter: :cubic` works for an `{:image, ...}` without `slice:`, and not for an image as a paint.
+- Vole reads PNG, JPEG, WebP, and KTX2 with BC1 to BC7, UASTC or ETC1S. It takes the first picture of an animation. A JPEG with CMYK, 12 bits, lossless or arithmetic coding raises, and so does a file with more than 100 million pixels.
+- A KTX2 image has at most 32,768 pixels in each direction. One that is packed with Zstandard needs Erlang/OTP 28. When a card is lost and the next one has no BC, Vole ends if an image needs BC.
+- An image has no ASTC or ETC2 format. `filter: :cubic` works for an `{:image, ...}` without `slice:`, and not for an image as a paint.
 - A PDF has no blur and no shadows. `Vole.pdf/3` says which items raise.
 - A gradient mixes in sRGB, in linear light or in OKLab, and not in other spaces.
 - "Limits" in the docs of `Vole.Items` says how large a picture can be.

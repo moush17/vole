@@ -35,10 +35,10 @@ defmodule WorldTest do
   end
   defp ball(name, r, g, b, metallic, roughness, attributes \\ %{POSITION: 0, NORMAL: 1}),
     do: model(name, &Gltf.ball(48, &1), %{pbrMetallicRoughness: %{baseColorFactor: [r, g, b, 1], metallicFactor: metallic, roughnessFactor: roughness}}, %{}, attributes)
-  # Black, and it glows: with no sun, its color on the screen is 0 or 255 in each part.
-  defp glow(name, shape, color, more \\ %{}), do: model(name, shape, Map.merge(%{pbrMetallicRoughness: %{baseColorFactor: [0, 0, 0, 1], metallicFactor: 0}, emissiveFactor: color}, more))
+  # Black metal, and it glows: from the front it gives no light back, so with no sun its color on the screen is 0 or 255 in each part.
+  defp glow(name, shape, color, more \\ %{}), do: model(name, shape, Map.merge(%{pbrMetallicRoughness: %{baseColorFactor: [0, 0, 0, 1], metallicFactor: 1}, emissiveFactor: color}, more))
   defp triangle(name, color, more \\ %{}),
-    do: model(name, &Gltf.triangle/1, Map.merge(%{pbrMetallicRoughness: %{baseColorFactor: [0, 0, 0, 1], metallicFactor: 0}, emissiveFactor: color}, more), %{}, %{POSITION: 0}, nil)
+    do: model(name, &Gltf.triangle/1, Map.merge(%{pbrMetallicRoughness: %{baseColorFactor: [0, 0, 0, 1], metallicFactor: 1}, emissiveFactor: color}, more), %{}, %{POSITION: 0}, nil)
 
   defp picture(things, opts \\ []), do: (assert(World.show(things, Keyword.merge([camera: @front, tone: :none], opts)) == :ok); Vole.read())
   defp at({w, _, pixels}, x, y), do: with(<<r, g, b, _>> <- binary_part(pixels, 4 * (y * w + x), 4), do: {r, g, b})
@@ -51,36 +51,38 @@ defmodule WorldTest do
   # H lies between L and V, 30 degrees from both: NH = VH = 0.866025, NH^2 = 0.75, and (1 - VH)^5 = 0.0000432.
   # The light of the sun is pi times `light:`, so each pi goes away. N points at the horizon, so the sky is the middle of its two colors: {0.15, 0.155, 0.165}.
   # The middle of the pixel {64, 32} is half a pixel right of {0, 0} and half a pixel below it. The light on a metal changes quickly there, so the ball stands at `@pixel`.
+  # The formulas of the light that hits more than one facet are in `lib/vole/world/shaders.ex`. With NV = 1 no light comes from (1 - VH)^5, and `e` is 0.310345 with the roughness 1 and 0.935720 with 0.5.
+  # The specular light of the sun grows by 1 + F0 (1 / e - 1). The clear layer on a surface that is no metal gives k = 0.04 e / (1 - (1 - e) (0.04 + 0.96 / 21)) of the sky back, and the color under it gets 1 - k. That is k = 0.013194 with the roughness 1.
   # The last step is the sRGB curve: 255 (1.055 c^(1/2.4) - 0.055).
   @pixel {1 / 32, -1 / 32, 0}
   @side {:sun, {-:math.sin(:math.pi() / 3), 0, -0.5}}
 
   test "a plain ball: metallic 0, roughness 1" do
     # a2 = 1: pi D = 1, V = 1 / (2 (NV + NL)) = 1/3, F = 0.04 + 0.96 x 0.0000432 = 0.040041.
-    # c = ((1 - F) base + F / 3) 0.5 + base x sky = (0.959959 base + 0.013347) 0.5 + base x sky
-    # red 0.5: 0.246663 + 0.075 = 0.321663 -> 153.7. green 0.25: 0.126668 + 0.03875 = 0.165418 -> 113.1. blue 0.8: 0.390657 + 0.132 = 0.522657 -> 191.3
+    # c = ((1 - F) base + F / 3 x 1.088889) 0.5 + (0.986806 base + 0.013194) sky = (0.959959 base + 0.014533) 0.5 + (0.986806 base + 0.013194) sky
+    # red 0.5: 0.247256 + 0.075990 = 0.323246 -> 154.0. green 0.25: 0.127262 + 0.040284 = 0.167545 -> 113.8. blue 0.8: 0.391250 + 0.132435 = 0.523686 -> 191.4
     plain = ball("plain", 0.5, 0.25, 0.8, 0, 1)
-    near(middle(picture([{:model, plain, at: @pixel}, @side])), {154, 113, 191})
-    # The dark side has the sky alone, base x sky: 0.075 -> 77.4, 0.03875 -> 55.4, 0.132 -> 101.7.
-    near(middle(picture([{:model, plain}, {:sun, {0, 0, 1}}])), {77, 55, 102})
-    # From above, straight along the up axis, the sky is {0.2, 0.22, 0.25}: 0.1 -> 89.0, 0.055 -> 66.3, 0.2 -> 123.6.
-    near(middle(picture([{:model, plain}], camera: %{@front | from: {0, 5, 0}})), {89, 66, 124})
+    near(middle(picture([{:model, plain, at: @pixel}, @side])), {154, 114, 191})
+    # The dark side has the sky alone: 0.075990 -> 77.9, 0.040284 -> 56.5, 0.132435 -> 101.8.
+    near(middle(picture([{:model, plain}, {:sun, {0, 0, 1}}])), {78, 56, 102})
+    # From above, straight along the up axis, the sky is {0.2, 0.22, 0.25}: 0.101319 -> 89.6, 0.057177 -> 67.6, 0.200660 -> 123.7.
+    near(middle(picture([{:model, plain}], camera: %{@front | from: {0, 5, 0}})), {90, 68, 124})
     close()
   end
 
   test "a metal ball: metallic 1, roughness 0.5" do
     # a = 0.25 and a2 = 0.0625: pi D = 0.0625 / (0.75 (0.0625 - 1) + 1)^2 = 0.0625 / 0.296875^2 = 0.709141.
     # V = 0.5 / (NV sqrt(a2 + (1 - a2) NL^2) + NL sqrt(a2 + (1 - a2) NV^2)) = 0.5 / (sqrt(0.296875) + 0.5 x 1) = 0.5 / 1.044862 = 0.478532. F = base, nearly.
-    # With light: 2, c = 0.709141 x 0.478532 x 0.5 x 2 base + base x sky = 0.339347 base + base x sky (the mirror direction is N here).
-    # red 1.0: 0.489347 -> 185.7. green 0.6: 0.203608 + 0.093 = 0.296608 -> 148.1. blue 0.2: 0.067869 + 0.033 = 0.100869 -> 89.4
+    # With light: 2, c = 0.709141 x 0.478532 x 0.5 x 2 base (1 + 0.068695 base) + k sky (the mirror direction is N here), with k = base e / (1 - (1 - e) (base + (1 - base) / 21)).
+    # red 1.0: 0.362658 + 0.15 = 0.512658 -> 189.6. green 0.6: 0.212006 + 0.090628 = 0.302635 -> 149.5. blue 0.2: 0.068814 + 0.031359 = 0.100172 -> 89.1
     metal = ball("metal", 1.0, 0.6, 0.2, 1, 0.5)
-    near(middle(picture([{:model, metal, at: @pixel}, Tuple.insert_at(@side, 2, light: 2)])), {186, 148, 89})
+    near(middle(picture([{:model, metal, at: @pixel}, Tuple.insert_at(@side, 2, light: 2)])), {190, 149, 89})
     close()
   end
 
   test "a white sheet in the sun is white, and about 240 with the soft curve" do
     white = model("white", &Gltf.box/1, %{pbrMetallicRoughness: %{metallicFactor: 0}})
-    # 0.96 + 0.04 / 4 + the sky 0.15 is over 1. With the curve: x = 1.12 - 0.04 = 1.08, 1 - 0.0576 / 0.56 = 0.897143, and white stays white, so 0.897 -> 243.
+    # 0.96 + 0.04 / 4 x 1.088889 + the sky 0.15 is over 1. With the curve: x = 1.1209 - 0.04 = 1.0809, 1 - 0.0576 / 0.5609 = 0.8973, and white stays white, so 0.8973 -> 242.7.
     assert {255, 255, 255} = middle(picture([{:model, white}, {:sun, {0, 0, -1}}]))
     near(middle(picture([{:model, white}, {:sun, {0, 0, -1}}], tone: :neutral)), {243, 243, 243})
     # The color of the sun, and no light at all.
@@ -131,10 +133,11 @@ defmodule WorldTest do
     moved = [{:model, corner, matrix: {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 2, 0, 0, 1}}]
     assert {at(picture(moved), 66, 20), at(picture(moved), 98, 20)} == {@black, {255, 0, 0}}
     # turn: goes from z to x around the up axis: a box that stands one meter to the front comes to the right.
-    front = model("pointer", &Gltf.box/1, %{pbrMetallicRoughness: %{baseColorFactor: [0, 0, 0, 1], metallicFactor: 0}, emissiveFactor: [1, 0, 0]}, %{nodes: [%{mesh: 0, translation: [0, 0, 1]}]})
+    front = model("pointer", &Gltf.box/1, %{pbrMetallicRoughness: %{baseColorFactor: [0, 0, 0, 1], metallicFactor: 1}, emissiveFactor: [1, 0, 0]}, %{nodes: [%{mesh: 0, translation: [0, 0, 1]}]})
     assert {at(picture([{:model, front, turn: :math.pi() / 2}]), 94, 32), at(picture([{:model, front}]), 94, 32)} == {{255, 0, 0}, @black}
     # Without camera: all of it is in view, also a small model that is far away from 0.
-    assert {255, 0, 0} = middle(picture([{:model, red, at: {900, 0, 0}, scale: 0.001}], camera: nil))
+    # The camera looks at the front from the side, with NV = cos 0.5 x cos 0.3 = 0.8384, so black metal gives b / (1 - (1 - e) / 21) = 0.0021 of the sky back: 1.1 and 1.2.
+    assert {255, 1, 1} = middle(picture([{:model, red, at: {900, 0, 0}, scale: 0.001}], camera: nil))
     close()
   end
 
@@ -158,7 +161,7 @@ defmodule WorldTest do
     # Inside of a box with two sides, the back wall has its light from the side of the viewer: the normals of the file point away.
     room = model("room", &Gltf.box/1, %{pbrMetallicRoughness: %{baseColorFactor: [0.5, 0.25, 0.8, 1], metallicFactor: 0}, doubleSided: true})
     inside = %{from: {0, 0, 0.5}, to: {0, 0, 0}, angle: 0.5}
-    for more <- [[], [matrix: mirror]], do: near(middle(picture([{:model, room, more}, Tuple.insert_at(@side, 2, shadow: false)], camera: inside)), {154, 113, 191})
+    for more <- [[], [matrix: mirror]], do: near(middle(picture([{:model, room, more}, Tuple.insert_at(@side, 2, shadow: false)], camera: inside)), {154, 114, 191})
     close()
   end
 
@@ -178,7 +181,7 @@ defmodule WorldTest do
     # The ball becomes a disc that faces the viewer, so its middle has the color of the plain ball.
     ball = ball("plain", 0.5, 0.25, 0.8, 0, 1)
     flat = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}
-    near(middle(picture([{:model, ball, matrix: flat}, @side])), {154, 113, 191})
+    near(middle(picture([{:model, ball, matrix: flat}, @side])), {154, 114, 191})
     # A line and a point draw nothing, a mirror of metal has a number in each pixel, and very small and very large models work.
     assert middle(picture([{:model, ball, scale: 0}, @side])) == @black
     assert {_, _, _} = middle(picture([{:model, ball("mirror", 1, 1, 1, 1, 0)}, @side, {:model, ball, at: {3, 0, 0}}]))

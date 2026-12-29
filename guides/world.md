@@ -4,7 +4,7 @@ Vole shows 3D models, with light, in the same window as your texts and shapes. Y
 
 ## A model of your own
 
-A model is a `.glb` file. It holds the form, the colors and the images of a thing. Many websites have free ones. In Blender, a free program for 3D, choose File, Export, glTF 2.0 and the format "glTF Binary".
+Most models are `.glb` files. Such a file holds the form, the colors and the images of a thing. Many websites have free ones. In Blender, a free program for 3D, choose File, Export, glTF 2.0 and the format "glTF Binary".
 
 Put your file into the project as `model.glb`, save this as `viewer.exs`, and run it with `mix run viewer.exs`:
 
@@ -32,6 +32,7 @@ Drag with the left button to turn the model, and use the wheel to go nearer.
 - A file can have clips, such as a run or a jump: `model.clips` has their names, and `{:model, model, play: "Run"}` plays the clip `"Run"` again and again.
 - A place is `{x, y, z}` in meters: x goes to the right, y up, and z to you.
 - The sun shines along its three numbers, here to the left, down and away from you. It throws shadows, and `{:sun, {-1, -2, -1}, shadow: false}` has none.
+- `{:lamp, {0, 2, 1}}` in the list is a lamp at that place, and its light gets weaker with the distance. For a night, leave out the sun and add `{:sky, {"1a2238", "0c0a08"}}`, the soft light from above and from below.
 - The camera is the place that you look from. `Vole.Orbit` moves it with the mouse.
 
 ## Many things that move
@@ -73,8 +74,25 @@ loop.(loop, %{camera | distance: 3 * wide})
 
 A forest or a crowd needs one thing in the list, `{:many, model, places}`, and the card draws only the places in view. In `viewer.exs`, put `{:many, model, for(x <- -20..19, z <- 0..24, do: {4 * x, 0, -4 * z})}` in place of `{:model, model}`, and 1,000 models stand there, four meters apart. A model with few corners can stand at many more places. A place can also have an angle and a scale: `{x, y, z, turn, scale}`. A list that did not change costs nothing in the next call, so keep it in a variable when the camera moves.
 
+## A form of your own
+
+`Vole.Model.new/1` makes a model from numbers, so a hill or a chart needs no file:
+
+```elixir
+# hill.exs
+alias Vole.{Model, Orbit, World}
+{:ok, _} = Vole.open(supervisor: Hello.Supervisor, title: "Hill", size: {960, 540})
+places = for z <- -20..20, x <- -20..20, do: {x / 10, :math.exp(-(x * x + z * z) / 100), z / 10}
+faces = for z <- 0..39, x <- 0..39, a = 41 * z + x, face <- [{a, a + 41, a + 1}, {a + 1, a + 41, a + 42}], do: face
+hill = Model.new([%{places: places, faces: faces, color: "5a8f3c"}])
+World.show([{:model, hill}, {:sun, {-1, -2, -1}}], camera: Orbit.around(hill), back: "9fcbe8")
+receive do {:vole, event} when event in [:close, {:key, :down, :escape}] -> Vole.close() end
+```
+
+A face is three places, counted from 0 and against the clock as you see them. In a clone of the repository, `demo/world.exs` makes a whole island in this way.
+
 ## What is there, and what is not
 
-The colors and images of the file, metal, glow, glass, parts with holes, movement and the shadows of the sun are there. Light from a picture of a room or a sky is not there yet.
+The colors and images of the file, metal, glow, glass, parts with holes, movement, lamps and the shadows of the sun are there. Light from a picture of a room or a sky is not there yet.
 
 The docs of `Vole.World` have all options, and [Limits](limits.md) has the rest.

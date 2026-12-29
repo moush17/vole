@@ -88,7 +88,7 @@ defmodule ImagesTest do
     File.cp!(Path.join(__DIR__, "images/420.jpg"), file)
     assert Card.read(Card.image({:file, file})) == Vole.Jpeg.read(file)
     File.write!(file, "GIF89a")
-    assert_raise ArgumentError, ~r/images-half.png is no PNG, JPEG or WebP file/, fn -> Card.image({:file, file}) end
+    assert_raise ArgumentError, ~r/images-half.png is no PNG, JPEG, WebP or KTX2 file/, fn -> Card.image({:file, file}) end
     assert_raise ArgumentError, ~r/multiply: is true or false/, fn -> Card.image({:file, file}, multiply: nil) end
     # A half clear white on black is gray, and no pixel beside it gets brighter.
     File.write!(file, Png.pack(2, <<255, 255, 255, 128, 255, 255, 255, 0>>))

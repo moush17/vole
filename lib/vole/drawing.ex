@@ -325,7 +325,7 @@ defmodule Vole.Drawing do
         mix == 1 and Desk.object(photo).mipmaps and (part != {0, 0, 1, 1} or is_map_key(st, :own)) -> :part
         true -> :plain
       end
-      cubic = if(o.filter == :cubic, do: if(photo.format in [:rgba8, :srgba8, :bgra8, :r8, :rg8], do: 1, else: 2), else: 0)
+      cubic = if(o.filter == :cubic, do: if(photo.format in [:r16f, :rg16f, :rgba16f, :r32f, :rgba32f, :bc6h, :bc6h_signed], do: 2, else: 1), else: 0)
       {{:paint, n}, st} = with({inner, pixels} <- nine, do: noted(st, Shader.pack(%Paint{inv: inner, at: {0, 0}, kind: 6, extend: 0, first: 0, count: 0, image: 0, read: 0, a: pixels})), else: (nil -> {{:paint, 0}, st}))
       {[{way, Shader.pack(%Item{rect: {a + u, b + v, w, h}, a: part, color: {o.alpha, o.alpha, o.alpha, o.alpha}, kind: 8, place: place, paint: 0, what: n, sampler: cubic, b: mix, image: photo.slot, read: read})}], used(st, photo)}
     end

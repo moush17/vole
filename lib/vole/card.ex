@@ -368,12 +368,17 @@ defmodule Vole.Card do
   @doc """
   Makes an image. It returns when the pixels are on the card. The source is one of these:
 
-  - `{width, height, bytes}`, row after row from the top left, `{:file, path}` for a PNG, a JPEG or a WebP file, or a function that gives `{width, height, bytes}`
+  - `{width, height, bytes}`, row after row from the top left, `{:file, path}` for a PNG, a JPEG, a WebP or a KTX2 file, or a function that gives `{width, height, bytes}`
     A PNG file can be of any kind. A JPEG file can be baseline or progressive, gray, YCbCr or RGB. CMYK, 12 bits, lossless, arithmetic coding and samplings such as 3 to 2 raise.
     A WebP file can be lossy or lossless, with or without alpha. Of an animation the first picture is taken.
     The turn that a camera wrote into the Exif data of a file is done.
     The first bytes of the file say what it is, not its name. A file has at most 100 million pixels, and a broken one raises an `ArgumentError` with its path. The process that calls reads the file, see `Vole.Png.read/2`, `Vole.Jpeg.read/2` and `Vole.Webp.read/2`
     A few bytes can hold a picture of 100 million pixels, which takes over 1 GB and up to some minutes. So read a file of a stranger in a process of its own, and end that process when it takes too long
+    A KTX2 file has one 2D image in the formats BC1 to BC7 or in UASTC or ETC1S of Basis Universal, also packed with Zstandard (Erlang/OTP 28) or ZLIB, and with its smaller copies, which are always used. The first row of the file is the top. It stays packed on the card, so it takes a quarter to an eighth of the memory.
+    UASTC and ETC1S become BC7, or `:rgba8` on a card without BC, and `:bc7_srgb` or `:srgba8` when the file says sRGB
+    The file sets the format, so `format:` raises. BC pixels cannot change: no pass draws into them, `mipmaps: true` raises when the file has no smaller copies, and `multiply:` and `profile:` do nothing.
+    When a KTX2 file has clear pixels, multiply the alpha into the color before you pack it, or do it in your shader
+    A file in a format with `_srgb` gives linear light to a shader, as `:srgba8` does. That is right for 3D, and too dark for an `{:image, ...}` of a scene: pack the file without sRGB for that
   - `{width, height}`, `:screen` for the size of the window `:main`, or `{:screen, 0.5}` for a part of it. Then the image is full of zeros
 
   Options:
@@ -398,19 +403,26 @@ defmodule Vole.Card do
     o = Map.update!(o, :profile, &if(&1 == nil, do: o.multiply, else: &1))
     is_boolean(o.profile) || Passes.bad("profile: is true or false, and not #{inspect(o.profile, limit: 5)}")
     is_map_key(Desk.formats(), o.format) || Passes.bad("format: is one of #{inspect(Map.keys(Desk.formats()))}, and not #{inspect(o.format)}")
-    o.written and o.format in [:depth, :srgba8, :bgra8] && Passes.bad("a shader cannot write an image of the format #{inspect(o.format)}. Take another format, or draw into it")
+    written!(o)
     o.mipmaps and o.format == :depth && Passes.bad("an image of the format :depth has no mipmaps")
-    {ask, bytes} = case source do
-      :screen -> {{:screen, 1}, nil}
-      {:screen, part} when is_number(part) and part > 0 -> {source, nil}
-      {w, h} when is_integer(w) and is_integer(h) and w > 0 and h > 0 -> {source, nil}
+    {o, ask, bytes} = case source do
+      :screen -> {o, {:screen, 1}, nil}
+      {:screen, part} when is_number(part) and part > 0 -> {o, source, nil}
+      {w, h} when is_integer(w) and is_integer(h) and w > 0 and h > 0 -> {o, source, nil}
       _ -> case load(source, o.format, o.multiply, o.profile) do
-        {w, h, bytes} when is_integer(w) and is_integer(h) and w > 0 and h > 0 and is_binary(bytes) -> {{w, h}, bytes}
+        {w, h, bytes} when is_integer(w) and is_integer(h) and w > 0 and h > 0 and is_binary(bytes) -> {o, {w, h}, bytes}
+        %Vole.Ktx2{levels: levels} = file ->
+          opts[:format] && Passes.bad("a KTX2 file sets the format of its image, here #{inspect(file.format)}, so leave out format:")
+          written!(%{o | format: file.format})
+          o.mipmaps and levels == 1 and Desk.blocks?(file.format) && Passes.bad("the KTX2 file of this image has one level, and the card cannot make the others in the format #{inspect(file.format)}. Leave out mipmaps:, or write the file with all levels")
+          {Map.merge(o, %{format: file.format, mipmaps: o.mipmaps or levels > 1, stored: levels}), file.size, file.bytes}
         other -> Passes.bad("an image needs {width, height, bytes}, {width, height}, :screen, {:screen, part}, {:file, path} or a function that gives {width, height, bytes}, and not #{inspect(other, limit: 5)}")
       end
     end
     ask({:make, Map.merge(o, %{kind: :image, ask: ask, source: bytes && source}), bytes})
   end
+  defp written!(%{written: true, format: f}) when f in [:depth, :srgba8, :bgra8], do: Passes.bad("a shader cannot write an image of the format #{inspect(f)}. Take another format, or draw into it")
+  defp written!(%{written: w, format: f}), do: w and Desk.blocks?(f) && Passes.bad("a shader cannot write an image of the format #{inspect(f)}. Only its file has the pixels")
 
   @doc """
   How a shader reads an image. The same options give the same sampler, and it is never freed.
@@ -449,7 +461,8 @@ defmodule Vole.Card do
         match?({_, _, _, _}, at) and Enum.all?(Tuple.to_list(at), &is_integer/1) || Passes.bad("the place in #{Passes.name(object)} is {x, y, width, height} in whole pixels, and not #{inspect(at, limit: 5)}")
         {x, y, pw, ph} = at
         x >= 0 and y >= 0 and pw > 0 and ph > 0 and x + pw <= w and y + ph <= h || Passes.bad("#{Passes.name(object)} has #{w} x #{h} pixels, so #{inspect(at)} does not fit")
-        need = pw * ph * elem(Desk.formats()[o.format], 1)
+        Desk.blocks?(o.format) && Passes.bad("#{Passes.name(object)} has the format #{inspect(o.format)}, and only its file has the pixels. Make a new image")
+        need = Desk.bytes(o.format, pw, ph)
         byte_size(bytes) == need || Passes.bad("#{pw} x #{ph} pixels of #{inspect(o.format)} are #{need} bytes, and not #{byte_size(bytes)}")
         at
     end
@@ -513,24 +526,29 @@ defmodule Vole.Card do
 
   @doc false
   # What a source gives: bytes for a buffer (`format` is nil), and `{width, height, bytes}` for an image.
-  def load(source, format, multiply \\ nil, profile \\ nil)
-  def load(fun, format, multiply, profile) when is_function(fun, 0), do: load(fun.(), format, multiply, profile)
-  def load({:file, path}, _, _, _) when not is_binary(path), do: Passes.bad("{:file, path} has the path as text, and not #{inspect(path, limit: 5)}")
-  def load({:file, path}, nil, _, _), do: File.read!(path)
-  def load({:file, path}, format, multiply, profile) when format in [:rgba8, :srgba8] do
-    {w, h, pixels} = case File.read!(path) do
-      <<255, 0xD8, _::binary>> = file -> Vole.Jpeg.read(path, file, profile: profile)
-      <<137, "PNG", _::binary>> = file -> Vole.Png.read(path, file, profile: profile)
-      <<"RIFF", _::32, "WEBP", _::binary>> = file -> Vole.Webp.read(path, file, profile: profile)
-      _ -> Passes.bad("#{path} is no PNG, JPEG or WebP file")
-    end
-    {w, h, if(multiply, do: Vole.Png.multiply(pixels, format == :srgba8), else: pixels)}
+  # `blocks` says if Basis becomes BC7. An image that is there keeps the format that it has, also on a new card.
+  def load(source, format, multiply \\ nil, profile \\ nil, blocks \\ nil)
+  def load(fun, format, multiply, profile, blocks) when is_function(fun, 0), do: load(fun.(), format, multiply, profile, blocks)
+  def load({:file, path}, _, _, _, _) when not is_binary(path), do: Passes.bad("{:file, path} has the path as text, and not #{inspect(path, limit: 5)}")
+  def load({:file, path}, nil, _, _, _), do: File.read!(path)
+  def load({:file, path}, format, multiply, profile, blocks) do
+    file = File.read!(path)
+    if Vole.Ktx2.ktx2?(file), do: Vole.Ktx2.read(path, file, if(blocks == nil, do: Desk.blocks?(), else: blocks)), else: picture(path, file, format, multiply, profile)
   end
-  def load({:file, _}, format, _, _), do: Passes.bad("a picture file goes into an image of the format :rgba8 or :srgba8, and not #{inspect(format)}")
-  def load({w, h, bytes}, format, _, _) when is_integer(w) and is_integer(h) and w > 0 and h > 0 and is_binary(bytes) and format != nil do
-    need = w * h * elem(Desk.formats()[format], 1)
+  def load({w, h, bytes}, format, _, _, _) when is_integer(w) and is_integer(h) and w > 0 and h > 0 and is_binary(bytes) and format != nil do
+    need = Desk.bytes(format, w, h)
     byte_size(bytes) == need || Passes.bad("#{w} x #{h} pixels of #{inspect(format)} are #{need} bytes, and not #{byte_size(bytes)}")
     {w, h, bytes}
   end
-  def load(source, _, _, _), do: source
+  def load(source, _, _, _, _), do: source
+  defp picture(path, file, format, multiply, profile) when format in [:rgba8, :srgba8] do
+    {w, h, pixels} = case file do
+      <<255, 0xD8, _::binary>> -> Vole.Jpeg.read(path, file, profile: profile)
+      <<137, "PNG", _::binary>> -> Vole.Png.read(path, file, profile: profile)
+      <<"RIFF", _::32, "WEBP", _::binary>> -> Vole.Webp.read(path, file, profile: profile)
+      _ -> Passes.bad("#{path} is no PNG, JPEG, WebP or KTX2 file")
+    end
+    {w, h, if(multiply, do: Vole.Png.multiply(pixels, format == :srgba8), else: pixels)}
+  end
+  defp picture(_, _, format, _, _), do: Passes.bad("a picture file goes into an image of the format :rgba8 or :srgba8, and not #{inspect(format)}")
 end

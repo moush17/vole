@@ -21,7 +21,8 @@ defmodule WorldMaterialTest do
   # The whole image on the quad. The corners go counterclockwise from the left below, and v goes down.
   @whole [{0, 1}, {1, 1}, {1, 0}, {0, 0}]
   @plain %{baseColorFactor: [0.5, 0.25, 0.8, 1], metallicFactor: 0}
-  @black %{baseColorFactor: [0, 0, 0, 1], metallicFactor: 0}
+  # As a metal, because then it gives no light back from the front, and a glow stands alone.
+  @black %{baseColorFactor: [0, 0, 0, 1], metallicFactor: 1}
   @jpg File.read!(Path.expand("images/444.jpg", __DIR__))
 
   setup do
@@ -74,9 +75,9 @@ defmodule WorldMaterialTest do
   # N = V = {0, 0, 1}, and the light of the sky is {0.15, 0.155, 0.165} there. The formulas are those of test/world_test.exs, and the last step is the sRGB curve.
 
   test "color: sRGB, times the factor and the color of the corners" do
-    # The light of 200, 100 and 50 is 0.57758, 0.127438 and 0.031896, and the factor makes the red 0.28879. With no sun: x sky = 0.043319, 0.019753, 0.005263 -> 58.7, 38.4, 16.2.
+    # The light of 200, 100 and 50 is 0.57758, 0.127438 and 0.031896, and the factor makes the red 0.28879. With no sun: (0.986806 x + 0.013194) sky = 0.044726, 0.021537, 0.007370 -> 59.7, 40.3, 20.7.
     model = load!(quad([solid(<<200, 100, 50, 128>>)], %{pbrMetallicRoughness: %{metallicFactor: 0, baseColorFactor: [0.5, 1, 1, 1], baseColorTexture: %{index: 0}}}))
-    near(middle(picture([{:model, model}])), {59, 38, 16})
+    near(middle(picture([{:model, model}])), {60, 40, 21})
     # The alpha stays beside the color.
     assert {4, 4, <<200, 100, 50, 128, _::binary>>} = Card.read(hd(model.images))
     # A JPEG file: each pixel is the one that the reader gives.
@@ -90,15 +91,31 @@ defmodule WorldMaterialTest do
 
   test "metal and roughness: blue and green, as plain numbers" do
     # The metal of test/world_test.exs with the roughness 128 / 255 = 0.501961: a = 0.251965, a2 = 0.063486, pi D = 0.063486 / (0.75 (a2 - 1) + 1)^2 = 0.716755,
-    # V = 0.5 / (sqrt(a2 + (1 - a2) 0.25) + 0.5) = 0.478221. c = 0.716755 x 0.478221 x 0.5 x 2 base + base x sky = (0.342767 + sky) base
-    # red 1.0: 0.492768 -> 186.3. green 0.6: 0.298666 -> 148.6. blue 0.2: 0.101565 -> 89.7
+    # V = 0.5 / (sqrt(a2 + (1 - a2) 0.25) + 0.5) = 0.478221, e = 0.934463 and 1 / e - 1 = 0.070134. c = 0.716755 x 0.478221 x 0.5 x 2 base (1 + 0.070134 base) + k sky
+    # red 1.0: 0.366807 + 0.15 = 0.516807 -> 190.3. green 0.6: 0.214321 + 0.090580 = 0.304901 -> 150.0. blue 0.2: 0.069527 + 0.031326 = 0.100853 -> 89.4
     metal = &load!(quad([&1], %{pbrMetallicRoughness: Map.merge(%{baseColorFactor: [1, 0.6, 0.2, 1], metallicRoughnessTexture: %{index: 0}}, &2)}))
     sun = Tuple.insert_at(@right, 2, light: 2)
-    near(middle(picture([{:model, metal.(solid(<<0, 128, 255, 255>>), %{})}, sun])), {186, 149, 90})
+    near(middle(picture([{:model, metal.(solid(<<0, 128, 255, 255>>), %{})}, sun])), {190, 150, 89})
     # The factors: 204 / 255 x 0.627451 is the same roughness, and the metal is 102 / 255 x 0.5 = 0.2. The plain surface has F = 0.04, so with NL x light = 1
-    # its light is 0.96 base + 0.342767 x 0.04 + base x sky: 0.96 + 0.013711 + 0.15 = 1.123711, 0.576 + 0.013711 + 0.093 = 0.682711 and 0.192 + 0.013711 + 0.033 = 0.238711.
-    # 0.8 x plain + 0.2 x metal: 0.9975, 0.605892, 0.211286 -> 254.7, 204.2, 126.8
-    near(middle(picture([{:model, metal.(solid(<<9, 204, 102, 255>>), %{metallicFactor: 0.5, roughnessFactor: 128 / 204})}, sun])), {255, 204, 127})
+    # its light is 0.959959 base + 0.342767 x 0.040041 x 1.002805 + (0.962410 base + 0.037590) sky = 1.123722, 0.685069 and 0.243717.
+    # 0.8 x plain + 0.2 x metal: 1.002339, 0.609035, 0.215144 -> 255, 204.8, 127.8
+    near(middle(picture([{:model, metal.(solid(<<9, 204, 102, 255>>), %{metallicFactor: 0.5, roughnessFactor: 128 / 204})}, sun])), {255, 205, 128})
+    close()
+  end
+
+  # A turn around the up axis changes NV and leaves N, V and the mirror direction level, so the sky stays {0.15, 0.155, 0.165}.
+  defp sheet(base, metal, rough, turn),
+    do: middle(picture([{:model, load!(quad([], %{pbrMetallicRoughness: %{baseColorFactor: [base, base, base, 1], metallicFactor: metal, roughnessFactor: rough}})), turn: turn}]))
+  test "the clear layer of a black sheet gives light of the sky back" do
+    # The sum over all directions with the roughness 0.5 has e = 0.9158 and b = 0 at NV = 1, and 0.8407 and 0.0488 at NV = cos 1.2 = 0.3624. So k = 0.0369 and 0.0816, and k x sky -> 16.8, 17.3, 18.1 and 28.9, 29.5, 30.7.
+    near(sheet(0, 0, 0.5, 0), {17, 17, 18})
+    near(sheet(0, 0, 0.5, 1.2), {29, 30, 31})
+    close()
+  end
+
+  test "white metal gives all light of the sky back, smooth and rough" do
+    # 0.15, 0.155 and 0.165 -> 108.0, 109.7, 113.0. A byte is 2% of the light here.
+    for rough <- [0, 0.5, 1], turn <- [0, 1.2], do: near(sheet(1, 1, rough, turn), {108, 110, 113}, 1)
     close()
   end
 
@@ -106,8 +123,8 @@ defmodule WorldMaterialTest do
     # 1 + 0.5 (100 / 255 - 1) = 0.696078. White with the sky alone: 0.104412, 0.107892, 0.114853 -> 90.9, 92.4, 95.2.
     material = &%{pbrMetallicRoughness: Map.merge(&1, %{metallicFactor: 0}), occlusionTexture: %{index: 0, strength: 0.5}}
     near(middle(picture([{:model, load!(quad([solid(<<100, 9, 9, 255>>)], material.(%{})))}])), {91, 92, 95})
-    # The plain color of test/world_test.exs has 0.246663, 0.126668 and 0.390657 from the sun, and base x sky x 0.696078 = 0.052206, 0.026973, 0.091882: 0.298869, 0.153641, 0.482539 -> 148.6, 109.2, 184.6.
-    near(middle(picture([{:model, load!(quad([solid(<<100, 9, 9, 255>>)], material.(@plain)))}, @right])), {149, 109, 185})
+    # The plain color of test/world_test.exs has 0.247256, 0.127262 and 0.391250 from the sun, and 0.696078 of its sky is 0.052895, 0.028041, 0.092185: 0.300151, 0.155302, 0.483436 -> 148.9, 109.8, 184.7.
+    near(middle(picture([{:model, load!(quad([solid(<<100, 9, 9, 255>>)], material.(@plain)))}, @right])), {149, 110, 185})
     close()
   end
 
@@ -119,12 +136,13 @@ defmodule WorldMaterialTest do
   end
 
   # The texture says {191, 128, 238} / 255 x 2 - 1 = {0.498, 0.0039, 0.8667}, so its normal is 30 degrees to the right. The other one is 30 degrees up. The roughness is 1 and the metal 0, so
-  # c = (0.96 base + V / 25) NL + base x sky. V = 1 / (2 (NL + NV)), NV = 0.867, and the sky at N.y = 0 and at 0.498 is {0.15, 0.155, 0.165} and {0.175, 0.187, 0.207}.
-  # The sun from the right on the first one: NL = 0.498 x 0.866 + 0.867 x 0.5 = 0.865. red (0.48 + 0.0115) 0.865 + 0.075 = 0.5003 -> 187.6, green 138.6, blue 232.0
+  # c = (0.96 base + 0.04 V (1 + 0.04 (1 / e - 1))) NL + ((1 - k) base + k) sky. V = 1 / (2 (NL + NV)), NV = 0.867, and the sky at N.y = 0 and at 0.498 is {0.15, 0.155, 0.165} and {0.175, 0.187, 0.207}.
+  # e = 0.332923, and b = 0.001806 of it comes from (1 - VH)^5, so k = (0.04 (e - b) + b) / (1 - (1 - e) (0.04 + 0.96 / 21)) = 0.015964.
+  # The sun from the right on the first one: NL = 0.498 x 0.866 + 0.867 x 0.5 = 0.865. red 0.4260 + 0.0763 = 0.5023 -> 187.9, green 139.2, blue 232.1
   @bright {188, 139, 232}
-  # The sun from the left: NL = 0.002, and the sky alone is left: 0.0761 -> 78.0, 55.9, 102.4
-  @dark {78, 56, 102}
-  # The sun from above on the second one: NL = 0.865 again, with the higher sky: red 0.4251 + 0.0875 = 0.5126 -> 189.6, 140.5, 236.2
+  # The sun from the left: NL = 0.002, and the sky alone is left: 0.0773 -> 78.6, 57.2, 102.6
+  @dark {79, 57, 103}
+  # The sun from above on the second one: NL = 0.865 again, with the higher sky: red 0.4260 + 0.0889 = 0.5148 -> 190.0, 141.3, 236.4
   @upper {190, 141, 236}
   @to_right <<191, 128, 238, 255>>
   @up <<128, 191, 238, 255>>
@@ -146,14 +164,14 @@ defmodule WorldMaterialTest do
     near(both(right, [], @right), @bright)
     near(both(right, [], @left), @dark)
     near(both(up, [], @above), @upper)
-    # Half of it: N = {0.276, 0.002, 0.961}, NL = 0.7197, V = 0.2975: red 0.354 + 0.075 = 0.4291 -> 175.1, 129.2, 216.9
-    near(both(bent(@to_right, [], %{}, 0.5), [], @right), {175, 129, 217})
+    # Half of it: N = {0.276, 0.002, 0.961}, NL = 0.7197, V = 0.2975: red 0.3548 + 0.0761 = 0.4309 -> 175.4, 129.8, 217.1
+    near(both(bent(@to_right, [], %{}, 0.5), [], @right), {175, 130, 217})
     # A quarter around the view: the right of the texture goes up, and its up goes to the left.
     quarter = [turn: {{0, 0, 1}, :math.pi() / 2}]
     near(both(right, quarter, @above), @upper)
     near(both(up, quarter, @left), @bright)
-    # The quad turns away from the camera by 30 degrees to the left. Then the normal looks at the camera, and the color is the one of a plain quad: 154, 113, 191.
-    near(both(right, [turn: -:math.pi() / 6], @right), {154, 113, 191})
+    # The quad turns away from the camera by 30 degrees to the left. Then the normal looks at the camera, and the color is the one of a plain quad: 154, 114, 191.
+    near(both(right, [turn: -:math.pi() / 6], @right), {154, 114, 191})
     for angle <- [-1.0, -0.4, 0.7, 1.2], axis <- [{0, 1, 0}, {1, 2, 3}], model <- [right, up], camera <- [@front, %{from: {1, 2, 4}, to: {0, 0, 0}}], do: both(model, [turn: {axis, angle}], @right, camera: camera)
     close()
   end
@@ -170,11 +188,11 @@ defmodule WorldMaterialTest do
     # From behind, the light on the back is that on the front from the other side of the sheet.
     two = %{doubleSided: true}
     near(both(bent(@to_right, [], two), [], {:sun, {@sin60, 0, 0.5}}, camera: @behind), @bright)
-    # The normal of the back is {0, -0.498, -0.867}, so the sky is the lower one, {0.125, 0.123, 0.123}: 0.4251 + 0.0625 = 0.4876 -> 185.4, 136.4, 227.4
-    near(both(bent(@up, [], two), [], {:sun, {0, @sin60, 0.5}}, camera: @behind), {185, 136, 227})
+    # The normal of the back is {0, -0.498, -0.867}, so the sky is the lower one, {0.125, 0.123, 0.123}: 0.4260 + 0.0635 = 0.4895 -> 185.7, 137.1, 227.7
+    near(both(bent(@up, [], two), [], {:sun, {0, @sin60, 0.5}}, camera: @behind), {186, 137, 228})
     # With the same place for all corners there are no tangents, and the normal stays. {128, 128, 255} is flat.
     flat = middle(picture([{:model, load!(quad([solid(<<128, 128, 255, 255>>)], %{pbrMetallicRoughness: @plain, normalTexture: %{index: 0}}))}, @right]))
-    near(flat, {154, 113, 191})
+    near(flat, {154, 114, 191})
     near(middle(picture([{:model, load!(quad([solid(<<128, 128, 255, 255>>)], %{pbrMetallicRoughness: @plain, normalTexture: %{index: 0}}, %{}, uv0: List.duplicate({0.5, 0.5}, 4)))}, @right])), flat)
     close()
   end
@@ -290,7 +308,7 @@ defmodule WorldMaterialTest do
     end
     # The first two are on the card when the third one fails.
     for bad <- [binary_part(good, 0, byte_size(good) - 20), binary_part(good, 0, 30), binary_part(@jpg, 0, 700), binary_part(@jpg, 0, 30), File.read!(Path.expand("images/cmyk.jpg", __DIR__))], do: refused.(quad([good, good, bad], material), "images[2]", [])
-    for bad <- ["text", "GIF89a", <<137>>], do: refused.(quad([good, good, bad], material), "something else than a PNG, JPEG or WebP file in images[2]", [])
+    for bad <- ["text", "GIF89a", <<137>>], do: refused.(quad([good, good, bad], material), "something else than a PNG, JPEG, WebP or KTX2 file in images[2]", [])
     # The head says 10,000 x 5,000. Vole stops before it unpacks one pixel, which would say that the file is broken.
     <<head::binary-size(16), _::64, rest::binary>> = good
     refused.(quad([good, good, <<head::binary, 10_000::32, 5_000::32, rest::binary>>], material), "max_bytes", max_bytes: 200_000_000)
@@ -349,7 +367,7 @@ defmodule WorldMaterialTest do
   # ---- Clear and cut-out parts
 
   @blue "0000c8"
-  @all ~w(KHR_materials_unlit KHR_materials_emissive_strength KHR_texture_transform KHR_mesh_quantization EXT_texture_webp)
+  @all ~w(KHR_materials_unlit KHR_materials_emissive_strength KHR_texture_transform KHR_mesh_quantization KHR_texture_basisu EXT_texture_webp)
   defp scene, do: :sys.get_state(Vole).windows.main.scene
   # A black quad that glows, and `alpha` in the color of its corners, as one number for all.
   defp clear(glow, color, alpha, more) do
@@ -518,6 +536,18 @@ defmodule WorldMaterialTest do
     right = picture([{:model, floats}, @right])
     for kind <- [{5120, 8, 127}, {5122, 16, 32767}], n <- [1, elem(kind, 2)], do: assert(picture([{:model, small.(kind, n)}, @right]) == right)
     close()
+  end
+
+  test "a KTX2 image packed with Zstandard, and a PNG for Erlang/OTP 27" do
+    # One block of UASTC in a frame of Zstandard that only copies it.
+    block = binary_part(File.read!(Path.expand("images/uastc.bin", __DIR__)), 1, 16)
+    data = <<0xFD2FB528::little-32, 0x20, 16, 129, 0, 0, block::binary>>
+    about = <<44::little-32, 0::32, 2::little-16, 40::little-16, 166, 1, 2, 0, 3, 3, 0, 0, 16, 0::56, 0::16, 127, 3, 0::32, 0::32, 0xFFFFFFFF::32>>
+    numbers = for n <- [0, 1, 4, 4, 0, 0, 1, 1, 2, 104, 44, 0, 0], into: <<>>, do: <<n::little-32>>
+    ktx2 = <<0xAB, "KTX 20", 0xBB, "\r\n", 0x1A, "\n", numbers::binary, 0::128, 148::little-64, byte_size(data)::little-64, 16::little-64, about::binary, data::binary>>
+    both = glow([solid(<<0, 255, 0, 255>>), ktx2], %{textures: [%{source: 0, extensions: %{KHR_texture_basisu: %{source: 1}}}], extensionsUsed: @all})
+    assert [%{format: format}] = load!(both).images
+    assert format == if(Code.ensure_loaded?(:zstd), do: :bc7_srgb, else: :srgba8)
   end
 
   test "WebP images" do

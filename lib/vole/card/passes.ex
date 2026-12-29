@@ -2,7 +2,7 @@ defmodule Vole.Card.Passes do
   @moduledoc false
   # A list of passes (see `Vole.Card`): the check of it in the calling process, which barriers it needs, and its calls for Vulkan.
   # `objects` is a function from a handle to what Vole knows about it, see `Vole.Card.Desk`.
-  alias Vole.Card.{Buffer, Image, Sampler}
+  alias Vole.Card.{Buffer, Desk, Image, Sampler}
   alias Vole.Shader
   alias Vole.Shader.Type
   alias Vole.Vk
@@ -54,7 +54,9 @@ defmodule Vole.Card.Passes do
     to == Enum.uniq(to) || bad("to: has the same image two times")
     to != [] or o.depth != nil || bad("a render pass needs to: or depth:")
     for t <- to, t != :screen do
-      image!(t, objects, "to:").format != :depth || bad(":depth is no color. Give #{name(t)} as depth:")
+      f = image!(t, objects, "to:").format
+      f != :depth || bad(":depth is no color. Give #{name(t)} as depth:")
+      Desk.blocks?(f) && bad("no pass can draw into #{name(t)}, because it has the format #{inspect(f)}, and only its file has the pixels")
     end
     o.depth in [nil, true] or image!(o.depth, objects, "depth:").format == :depth || bad("depth: takes true or an image of the format :depth, and not #{name(o.depth)}")
     is_number(o.clear_depth) and o.clear_depth >= 0 and o.clear_depth <= 1 || bad("clear_depth: is a number from 0.0 to 1.0, and not #{inspect(o.clear_depth)}")
@@ -84,7 +86,9 @@ defmodule Vole.Card.Passes do
     Map.merge(o, %{kind: :compute, code: code, reads: handles(o.reads, objects)})
   end
   defp pass({:mipmaps, image}, _, objects) do
-    image!(image, objects, "{:mipmaps, image}").mipmaps || bad("#{name(image)} has one level only. Make it with mipmaps: true")
+    o = image!(image, objects, "{:mipmaps, image}")
+    o.mipmaps || bad("#{name(image)} has one level only. Make it with mipmaps: true")
+    Desk.blocks?(o.format) && bad("the card cannot make the levels of #{name(image)}, because it has the format #{inspect(o.format)}. They come from its file")
     %{kind: :mipmaps, image: image, name: nil}
   end
   defp pass(other, _, _), do: bad("a pass is {:render, draws, options}, {:compute, shader, options} or {:mipmaps, image}, and not #{inspect(other, limit: 5)}")

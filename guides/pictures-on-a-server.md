@@ -15,7 +15,7 @@ On Debian and Ubuntu, these packages have it all:
 apt-get install libvulkan1 mesa-vulkan-drivers fonts-dejavu-core
 ```
 
-Mesa must be version 25.0 or newer. Debian 13 has it, and so has Ubuntu 24.04 with its updates. Add `{:vole, "~> 0.4"}` to `deps` in `mix.exs`, and call `mix deps.get`.
+Mesa must be version 25.0 or newer. Debian 13 has it, and so has Ubuntu 24.04 with its updates. Add `{:vole, "~> 0.5"}` to `deps` in `mix.exs`, and call `mix deps.get`.
 
 ## The chart
 

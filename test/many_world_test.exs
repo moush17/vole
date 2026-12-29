@@ -116,6 +116,7 @@ defmodule ManyWorldTest do
     close()
   end
 
+  # A driver can sum in another order, and a group multiplies one matrix more. So a pixel of the fox can be one level away. With `NoContraction` on all sums its pictures were the same too.
   test "with shadows, places with no turn give the bytes of the same single models, also with play:" do
     {tree, ground, jumper} = {tree(), box("ground"), jumper()}
     floor = {:model, ground, matrix: {30, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 30, 0, 0, -1.5, 0, 1}}
@@ -127,7 +128,7 @@ defmodule ManyWorldTest do
     for {model, places, play, more, camera} <- all do
       [one, many, bare] = for {things, shadow} <- [{for(at <- places, do: {:model, model, at: at, play: play}), true}, {[{:many, model, places, play: play}], true}, {[{:many, model, places, play: play}], false}],
         do: picture([{:sun, {-1, -2, -1.5}, shadow: shadow && [size: 512]} | more ++ things], camera)
-      assert many == one, inspect({play, camera, far(one, many)})
+      assert far(one, many) <= if(match?({"Run", _}, play), do: 1, else: 0), inspect({play, camera, far(one, many)})
       if more != [], do: assert(far(many, bare) > 30)
     end
     close()

@@ -187,8 +187,8 @@ defmodule Vole.GuidesTest do
 
   # The model of the person is a box from -1 to 1 with a plain color.
   @tag skip: Vole.TestSetup.skip()
-  test "a model, and six that move", %{guides: %{"world.md" => blocks}} do
-    assert [{"viewer.exs", _} = viewer, {"circle.exs", _} = circle] = blocks
+  test "a model, six that move, and a hill from numbers", %{guides: %{"world.md" => blocks}} do
+    assert [{"viewer.exs", _} = viewer, {"circle.exs", _} = circle, {"hill.exs", _} = hill] = blocks
     alias Vole.Test.Gltf
     box = Gltf.box(%{extensionsUsed: ["KHR_materials_unlit"], materials: [%{pbrMetallicRoughness: %{baseColorFactor: [0, 1, 0, 1]}, extensions: %{KHR_materials_unlit: %{}}}], meshes: [%{primitives: [%{attributes: %{POSITION: 0}, indices: 2, material: 0}]}]})
     File.write!(Path.join(folder(), "model.glb"), Gltf.glb(box))
@@ -214,6 +214,8 @@ defmodule Vole.GuidesTest do
       first = shows("circle-0.png", {480, 270}, "000000", &(green.(&1) > 10_000 and white.(&1) > 300))
       shows("circle-1.png", {480, 270}, "000000", &(green.(&1) > 10_000 and elem(&1, 2) != elem(first, 2)))
     end)
+    # The hill is green in the middle, and the sky is over it.
+    person(hill, fn _ -> shows("hill.png", {480, 20}, "9fcbe8", fn picture -> with([r, g, b] <- at(picture, 480, 270), do: g > r and g > b + 20) end) end)
   end
 
   @tag skip: Vole.TestSetup.skip()
